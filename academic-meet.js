@@ -334,6 +334,7 @@
   function chip(o) {
     var l = linkOf(o);
     if (l && l.class_status !== 'cancelled' && l.live_status === 'live') return '<span class="am-chip s-live">Live</span>';
+    if (l && l.class_status !== 'cancelled' && l.duration_status === 'short') return '<span class="am-chip s-failed" title="Google Meet: trainer connected ' + Math.round((l.trainer_coverage_seconds || 0) / 60) + ' of ' + l.expected_minutes + ' min">Short by ' + l.duration_shortfall_minutes + ' min</span>';
     if (l && l.meet_sync_status === 'synced') return '<span class="am-chip s-synced">Completed · ' + (l.actual_duration_minutes != null ? l.actual_duration_minutes + ' min' : 'report') + '</span>';
     if (canManage() && needsMeet(o) && !(linkOf(o) && linkOf(o).google_meet_url) && trainerConnected(o) === false && syncState(o) !== 'waiting') return '<span class="am-chip s-failed" title="The trainer has not connected their Google Meet account">Trainer not connected</span>';
     var s = syncState(o); if ((s === 'failed' || s === 'waiting') && !canManage()) s = (linkOf(o) && linkOf(o).google_meet_url) ? 'synced' : 'none';   // trainers never see sync errors
@@ -944,6 +945,7 @@
       + '<div><small>Trainer presence</small><b>' + mins(l.trainer_presence_minutes) + '</b><span>' + (l.trainer_join_at ? esc(clock(l.trainer_join_at) + ' – ' + clock(l.trainer_leave_at)) : 'Trainer not matched in Meet') + '</span></div>'
       + '<div><small>Participants</small><b>' + joined + ' joined</b><span>' + invitedCount + ' invited' + (parts.length > joined ? ' · ' + (parts.length - joined) + ' other' : '') + '</span></div>'
       + '</div>'
+      + durationHTML(o, l)
       + '<div class="am-rp-att' + (attLabel[1] ? ' is-' + attLabel[1] : '') + '"><i data-lucide="' + (attLabel[1] === 'ok' ? 'check-circle-2' : 'clipboard-list') + '"></i><span>Attendance: <b>' + attLabel[0] + '</b></span></div>'
       + '<div class="am-rp-btns">'
       + (sugg.length ? '<button type="button" class="am-btn am-btn-sm' + (S.revOpen ? '' : ' am-btn-ghost') + '" data-rev-toggle><i data-lucide="user-check"></i>Review Attendance</button>' : '')
@@ -959,10 +961,49 @@
     }
     if (S.repOpen) {
       h += '<div class="am-rp-list">' + (parts.length ? parts.map(function (p) {
-        return '<div class="am-rp-row"><span class="am-av' + (p.role === 'trainer' ? ' is-tr' : '') + '">' + esc(initials(p.name)) + '</span><b>' + esc(p.name) + '<em>' + (p.role === 'trainer' ? 'Trainer' : p.role === 'student' ? 'Student' : 'Not on roster') + '</em></b><span class="am-rp-min">' + esc(clock(p.first) + ' – ' + clock(p.last)) + (p.sessions > 1 ? ' · ' + p.sessions + ' joins' : '') + '</span><span class="am-sg">' + p.minutes + ' min</span></div>';
+        var ivt = (p.intervals || []).map(function (x) { return clock(x.start) + '–' + clock(x.end); }).join(', ');
+        return '<div class="am-rp-row"' + (ivt ? ' title="Connected: ' + esc(ivt) + '"' : '') + '><span class="am-av' + (p.role === 'trainer' ? ' is-tr' : '') + '">' + esc(initials(p.name)) + '</span><b>' + esc(p.name) + '<em>' + (p.role === 'trainer' ? (p.other_trainer ? 'Other trainer' : 'Trainer') : p.role === 'student' ? 'Student' : 'Not on roster · review') + '</em></b><span class="am-rp-min">' + esc(clock(p.first) + ' – ' + clock(p.last)) + (p.sessions > 1 ? ' · ' + p.sessions + ' joins' : '') + '</span><span class="am-sg">' + p.minutes + ' min</span></div>';
       }).join('') : '<div class="am-rp-note">Nobody joined this Meet.</div>') + '<div class="am-rp-note">Names are matched from Google Meet display names — Meet does not share email addresses.</div></div>';
     }
     return h + '</section>';
+  }
+
+  // ── verified class duration (Google Meet connected time vs the class's scheduled length) ──
+  function durationHTML(o, l) {
+    var D = window.BEDuration; if (!D || !l) return '';
+    var st = D.status(l, ended(o)), exp = l.expected_minutes != null ? l.expected_minutes : (o.endMin - o.startMin);
+    if (!l.duration_status && st.key === 'processing') return '';                       // migration not run yet → old report only
+    var counted = D.secMin(l.trainer_coverage_seconds), own = D.secMin(l.trainer_seconds);
+    var tp = (l.trainer_presence || []);
+    var head = '<div class="am-du-h"><span class="am-du-b t-' + st.tone + '">' + esc(st.label) + '</span>'
+      + (st.key === 'short' ? '<b>Class duration short by ' + l.duration_shortfall_minutes + ' minute' + (l.duration_shortfall_minutes === 1 ? '' : 's') + '</b>' : '') + '</div>';
+    var grid = '<div class="am-du-g"><div><small>Expected</small><b>' + exp + ' min</b></div>'
+      + '<div><small>Trainer connected</small><b>' + (D.verifiedData(st.key) && counted != null ? counted + ' min' : '—') + '</b>' + (tp.length > 1 && own != null ? '<span>' + esc((o.trainerName || 'Assigned') + ': ' + own + ' min') + '</span>' : '') + '</div>'
+      + '<div><small>Difference</small><b>' + (D.verifiedData(st.key) ? esc(D.diff(l.duration_difference_minutes)) : '—') + '</b></div></div>';
+    var ivs = tp.map(function (t) {
+      return '<div class="am-du-tr"><b>' + esc(t.name) + (t.assigned ? '' : ' <em>handover / co-trainer</em>') + '</b><span>' + (t.intervals || []).map(function (x) { return esc(clock(x.start) + '–' + clock(x.end)); }).join(' · ') + ' = ' + Math.round((t.seconds || 0) / 60) + ' min</span></div>';
+    }).join('');
+    var note = st.key === 'excused' ? '<div class="am-rp-note">Authorised by ' + esc(String(l.duration_excused_by || '').split('@')[0]) + ': ' + esc(l.duration_excused_reason || '') + '</div>'
+      : (st.key === 'unavailable' || st.key === 'sync_failed' || st.key === 'processing') && l.duration_reason ? '<div class="am-rp-note">' + esc(l.duration_reason) + '</div>' : '';
+    var acts = '<div class="am-du-a"><button type="button" class="am-btn am-btn-ghost am-btn-sm" data-du-dl="csv"><i data-lucide="download"></i>CSV</button><button type="button" class="am-btn am-btn-ghost am-btn-sm" data-du-dl="xlsx">Excel</button><button type="button" class="am-btn am-btn-ghost am-btn-sm" data-du-dl="pdf">PDF</button>'
+      + (canManage() && st.key === 'short' ? '<button type="button" class="am-btn am-btn-ghost am-btn-sm" data-du-excuse>Authorise shorter session</button>' : '')
+      + (canManage() && st.key === 'excused' ? '<button type="button" class="am-btn am-btn-ghost am-btn-sm" data-du-unexcuse>Remove authorisation</button>' : '') + '</div>';
+    return '<div class="am-du">' + head + grid + ivs + note + '<div class="am-rp-note">Connected time is Google Meet presence (joins merged, overlaps counted once) — not speaking or teaching time.</div>' + acts + '</div>';
+  }
+  function classSheets(o, l) {
+    var D = window.BEDuration, st = D.status(l, ended(o)), parts = (l && l.meet_participants) || [];
+    var exp = l && l.expected_minutes != null ? l.expected_minutes : (o.endMin - o.startMin), v = D.verifiedData(st.key);
+    var ivText = function (a) { return (a || []).map(function (x) { return clock(x.start) + '-' + clock(x.end); }).join('; '); };
+    return [
+      { name: 'Class', columns: ['Date', 'Batch / class', 'Trainer', 'Scheduled', 'Expected (min)', 'Meeting (Meet)', 'Meeting (min)', 'Trainer connected (min)', 'Difference (min)', 'Status'],
+        rows: [[o.date, o.title, o.trainerName || '', fmt(o.startMin) + ' - ' + fmt(o.endMin), exp, l && l.actual_start ? clock(l.actual_start) + ' - ' + clock(l.actual_end) : '', l && l.actual_duration_minutes != null ? l.actual_duration_minutes : '',
+          v ? D.secMin(l.trainer_coverage_seconds) : 'n/a', v ? l.duration_difference_minutes : 'n/a', st.label + (l && l.duration_reason && !v ? ' (' + l.duration_reason + ')' : '')]] },
+      { name: 'Trainer participation', columns: ['Trainer', 'Role', 'Connected intervals', 'Connected (min)'],
+        rows: ((l && l.trainer_presence) || []).map(function (t) { return [t.name, t.assigned ? 'Assigned' : 'Handover / co-trainer', ivText(t.intervals), Math.round((t.seconds || 0) / 60)]; }) },
+      { name: 'Participants', columns: ['Name', 'Type', 'First join', 'Last leave', 'Joins', 'Connected intervals', 'Connected (min)'],
+        rows: parts.map(function (p) { return [p.name, p.role === 'unmatched' ? 'Not on roster (review)' : p.role, clock(p.first), clock(p.last), p.sessions || '', ivText(p.intervals), p.minutes]; }),
+        note: 'Google Meet presence; names matched from Meet display names. Unmatched names are flagged for review, not assigned to a student.' }
+    ];
   }
 
   /** Opens the EXISTING attendance modal for this class date, pre-filled with the Meet suggestion. */
@@ -1095,6 +1136,18 @@
       if (t.hasAttribute('data-end-no')) { S.endOpen = false; renderModal(); return; }
       if (t.hasAttribute('data-end-go')) { S.endOpen = false; return run(key, 'end', null, null).then(reportToast); }
       if (t.hasAttribute('data-sync')) { return run(key, 'sync_report', null, null).then(reportToast); }
+      if (t.hasAttribute('data-du-dl')) {
+        var fm = t.getAttribute('data-du-dl');
+        window.BEDuration.download(fm, 'Class_Duration_' + o.date + '_' + o.title, 'Live Class Duration — ' + o.title + ' · ' + o.date, classSheets(o, linkOf(o)))
+          .catch(function (e) { toast('error', e.message || 'Download failed.'); });
+        return;
+      }
+      if (t.hasAttribute('data-du-excuse')) {
+        var why = window.prompt('Reason this shorter session was authorised (e.g. approved early dismissal):', '');
+        if (why && why.trim()) return run(key, 'duration_excuse', { reason: why.trim() }, 'Marked as an authorised shorter session — alert cleared.');
+        return;
+      }
+      if (t.hasAttribute('data-du-unexcuse')) return run(key, 'duration_excuse', { undo: true }, 'Authorisation removed — duration will be re-verified.');
       if (t.hasAttribute('data-rev-toggle')) { S.revOpen = !S.revOpen; S.repOpen = false; renderModal(); return; }
       if (t.hasAttribute('data-rep-toggle')) { S.repOpen = !S.repOpen; S.revOpen = false; renderModal(); return; }
       if (t.hasAttribute('data-setup-toggle')) { S.setupOpen = !S.setupOpen; renderModal(); return; }

@@ -161,3 +161,26 @@ moved while Classes BRK is not limited. A failed move leaves the class exactly a
 Classes with no Meet that failed on the old limit, or waited for their trainer to connect, are
 created in the trainer's account; trainers not connected show "Trainer not connected" instead of
 waiting behind the Classes BRK limit.
+
+## Class duration tracking (20261126_live_class_duration.sql)
+
+Verified trainer / student connected time from Google Meet participant sessions
+(`conferenceRecords` → `participants` → `participantSessions`, scope `meetings.space.readonly`,
+already granted). Never derived from the schedule or the ERP Join / End buttons.
+
+- **Calculation** — `duration.ts` (pure, `deno test academic-meet/duration_test.ts`): sessions are
+  merged (reconnects / two devices never double-count). Verdict = trainer-side union (assigned
+  trainer + any other ERP trainer matched in the call) counted from the scheduled start, rounded to
+  the nearest minute, vs the class's own scheduled length. Short when below length − grace
+  (`academic_duration_policy.grace_minutes`, default 0).
+- **Finality** — no verdict while a conference record is open, or until 15 min after both the call
+  end and the scheduled end. No Meet record after 48 h → `unavailable` (+ sync-issue notice), never 0.
+- **Alert** — `class_duration_short` row in `erp_notifications` for the Academic Head(s) only,
+  once per class (`duration_alert_status` conditional update). Authorised shorter session
+  (`duration_excuse`) or a later full report resolves it.
+- **Background** — pg_cron + pg_net call this function every 10 min with `x-cron-secret`
+  (`academic_meet_config.cron_secret`, service-role only) → `reconcileDurations`. The Live Classes
+  queue runs it too.
+- **Limits** — Meet exposes display names, not emails: names are matched to the roster; ambiguous
+  names stay "Not on roster · review". Two classes on the SAME Meet link within ~6 h of each other
+  can share conference records (existing window rule).

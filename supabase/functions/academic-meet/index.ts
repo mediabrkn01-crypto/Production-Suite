@@ -23,6 +23,7 @@ import {
   canManage, cancelClassMeeting, createClassMeeting, getMeetingDetails, MeetError, resendInvitations,
   retryCancel, retrySync, updateClassMeeting, joinLive, endClass, syncMeetReport, setTrainerEmail, openRoom, linkInvitees,
   enqueue, processQueue, recreateWithTrainer, handoverPreview, handoverBatch,
+  reconcileDurations, excuseDuration, setDurationPolicy, loadDurationPolicy,
 } from "./academicMeetService.ts";
 import { calendarPause } from "./syncGuard.ts";
 
@@ -131,6 +132,17 @@ Deno.serve(async (req) => {
   if (req.method === "GET" && url.searchParams.get("action") === "oauth_callback") return oauthCallback(url);
   if (req.method !== "POST") return json({ ok: false, message: "Method not allowed" }, 405);
 
+  // Background duration reconciliation from pg_cron (no browser, no ERP session): authorised by
+  // the private secret in academic_meet_config.cron_secret (never readable from the browser).
+  const cronSecret = req.headers.get("x-cron-secret");
+  if (cronSecret) {
+    const { data: cfg } = await adminClient().from("academic_meet_config").select("cron_secret").eq("id", 1).maybeSingle().then((r) => r, () => ({ data: null }));
+    if (!cfg?.cron_secret || cfg.cron_secret !== cronSecret) return json({ ok: false, code: "FORBIDDEN", message: "Bad cron secret." }, 403);
+    const sys = { authUserId: "system", employeeId: "system", email: "system:duration-cron", name: "Duration sync", department: "education", designation: null,
+      role: "academic_head", permissions: ["academic.all"] as any, trainerId: null } as JarvisAuthContext;
+    return json({ ok: true, ...(await reconcileDurations(sys)) });
+  }
+
   let a: JarvisAuthContext;
   try { a = await resolveAuthContext(req); }
   catch (e) {
@@ -225,7 +237,7 @@ async function handle(a: JarvisAuthContext, body: any, key: string, hint: { star
       }
       case "process_queue": {
         if (!canManage(a)) return json({ ok: true, skipped: true });
-        background(processQueue(a));
+        background(processQueue(a).then(() => reconcileDurations(a, 30_000)));
         return json({ ok: true, started: true });
       }
       case "update": return json({ ok: true, ...(await updateClassMeeting(a, key, hint)) });
@@ -240,6 +252,9 @@ async function handle(a: JarvisAuthContext, body: any, key: string, hint: { star
       case "join": return json({ ok: true, ...(await joinLive(a, key, hint)) });
       case "end": return json({ ok: true, ...(await endClass(a, key, hint)) });
       case "sync_report": return json({ ok: true, ...(await syncMeetReport(a, key, hint)) });
+      case "duration_excuse": return json({ ok: true, ...(await excuseDuration(a, key, String(body.reason || ""), body.undo === true)) });
+      case "duration_policy": return json({ ok: true, policy: await loadDurationPolicy(), canManage: canManage(a) });
+      case "set_duration_policy": return json({ ok: true, ...(await setDurationPolicy(a, Number(body.graceMinutes))) });
       case "cancel": return json({ ok: true, ...(await cancelClassMeeting(a, key, String(body.reason || "").slice(0, 300), hint)) });
       case "oauth_url": {
         if (!canManage(a)) return json({ ok: false, code: "FORBIDDEN", message: "Only Academic Head, Class Coordinator or Operations Manager can connect Google." }, 403);

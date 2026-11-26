@@ -23,6 +23,7 @@ import * as Cal from "../_shared/google/googleCalendarService.ts";
 import { loadLeaveIndex } from "../_shared/trainer-availability.ts";
 import { sessionLabel, sessionNumberForClass } from "../_shared/session-number.ts";
 import { addMember, conferenceFor, createSpace, getSpaceByMeetingCode, listConferenceRecords, listMembers, listParticipants, listParticipantSessions, removeMember } from "../_shared/google/googleMeetService.ts";
+import { durationVerdict, mergeIntervals, totalSeconds, DEFAULT_POLICY, type Iv, type DurationPolicy } from "./duration.ts";
 import { classify, calendarPause, pauseCalendar, clearPause, takeQueueLock, releaseQueueLock, RETRY, LIMIT_MSG, RATE_MSG, sleep } from "./syncGuard.ts";
 
 export class MeetError extends Error {
@@ -891,6 +892,7 @@ export async function syncMeetReport(a: JarvisAuthContext, key: string, hint: { 
           ? "Google Meet has no call for this class — nobody joined this Meet link, or the class ran on a different link."
           : "Google hasn't published the Meet report yet — it appears a few minutes after everyone leaves the call.";
       row = await save(key, { meet_sync_status: "waiting", meet_sync_error: msg });
+      row = (await durationWaiting(info, row, schedEnd, records.length > 0)) || row;
       return { row, waiting: true, message: msg };
     }
 
@@ -916,6 +918,21 @@ export async function syncMeetReport(a: JarvisAuthContext, key: string, hint: { 
       if (best) { byPerson.set(best.id, [...(byPerson.get(best.id) || []), ...p.iv]); matchOf.set(best.id, best); }
       else unmatched.push({ name: p.display, kind: p.kind, iv: p.iv });
     }
+    // Other ERP trainers in the call (handover mid-class / two trainers) — strong name match only,
+    // so a student or guest is never counted as a trainer.
+    const otherTrainers = new Map<string, { name: string; iv: Iv[] }>();
+    if (unmatched.length) {
+      const { data: trs } = await adminClient().from("trainers").select("id,name").then((r) => r, () => ({ data: [] as any[] }));
+      const pool = (trs || []).filter((t: any) => t.id !== info.trainer?.id && t.name);
+      for (let i = unmatched.length - 1; i >= 0; i--) {
+        const u = unmatched[i];
+        const sc = pool.map((t: any) => ({ t, s: nameScore(u.name, t.name) })).filter((x: any) => x.s >= 2).sort((x: any, y: any) => y.s - x.s);
+        if (!sc[0] || (sc[1] && sc[1].s === sc[0].s)) continue;
+        const cur = otherTrainers.get(sc[0].t.id) || { name: sc[0].t.name, iv: [] as Iv[] };
+        cur.iv.push(...u.iv); otherTrainers.set(sc[0].t.id, cur);
+        unmatched.splice(i, 1);
+      }
+    }
 
     const starts = records.map((r: any) => new Date(r.startTime).getTime()), ends = records.map((r: any) => new Date(r.endTime).getTime());
     const actualStart = Math.min(...starts), actualEnd = Math.max(...ends);
@@ -927,9 +944,10 @@ export async function syncMeetReport(a: JarvisAuthContext, key: string, hint: { 
     const participants = [
       ...[...byPerson.entries()].map(([id, iv]) => {
         const r = matchOf.get(id)!;
-        return { name: r.name, role: r.role, id, minutes: mergedMinutes(iv), first: iso(Math.min(...iv.map((x) => x[0]))), last: iso(Math.max(...iv.map((x) => x[1]))), sessions: iv.length };
+        return { name: r.name, role: r.role, id, minutes: mergedMinutes(iv), seconds: totalSeconds(iv), first: iso(Math.min(...iv.map((x) => x[0]))), last: iso(Math.max(...iv.map((x) => x[1]))), sessions: iv.length, intervals: ivJson(iv) };
       }),
-      ...unmatched.map((u) => ({ name: u.name, role: "unmatched", id: null, kind: u.kind, minutes: mergedMinutes(u.iv), first: iso(Math.min(...u.iv.map((x) => x[0]))), last: iso(Math.max(...u.iv.map((x) => x[1]))), sessions: u.iv.length })),
+      ...[...otherTrainers.entries()].map(([id, t]) => ({ name: t.name, role: "trainer", id, other_trainer: true, minutes: mergedMinutes(t.iv), seconds: totalSeconds(t.iv), first: iso(Math.min(...t.iv.map((x) => x[0]))), last: iso(Math.max(...t.iv.map((x) => x[1]))), sessions: t.iv.length, intervals: ivJson(t.iv) })),
+      ...unmatched.map((u) => ({ name: u.name, role: "unmatched", id: null, kind: u.kind, minutes: mergedMinutes(u.iv), seconds: totalSeconds(u.iv), intervals: ivJson(u.iv), first: iso(Math.min(...u.iv.map((x) => x[0]))), last: iso(Math.max(...u.iv.map((x) => x[1]))), sessions: u.iv.length })),
     ].sort((x, y) => y.minutes - x.minutes);
 
     const suggestion = info.students.map((s) => {
@@ -949,6 +967,13 @@ export async function syncMeetReport(a: JarvisAuthContext, key: string, hint: { 
       live_status: "ended", ended_at: row.ended_at || iso(actualEnd),
       attendance_review_status: row.attendance_review_status === "confirmed" ? "confirmed" : "ready",
     });
+    row = (await applyDuration(info, row, {
+      schedStart, schedEnd, meetingEnd: actualEnd,
+      trainers: [
+        ...(info.trainer && tIv.length ? [{ trainer_id: info.trainer.id, name: info.trainer.name, assigned: true, iv: tIv as Iv[] }] : []),
+        ...[...otherTrainers.entries()].map(([id, t]) => ({ trainer_id: id, name: t.name, assigned: false, iv: t.iv as Iv[] })),
+      ],
+    })) || row;
     await logEvent(key, "Meeting started", null, "Google Meet", iso(actualStart));
     if (tIv.length) await logEvent(key, "Trainer joined", info.trainer!.name, "Google Meet", iso(Math.min(...tIv.map((x) => x[0]))));
     await logEvent(key, "Meeting ended", null, "Google Meet", iso(actualEnd));
@@ -960,8 +985,174 @@ export async function syncMeetReport(a: JarvisAuthContext, key: string, hint: { 
       ? "Google refused the Meet report (" + e.message + "). Reconnect the Google account in Live Classes → Settings so the Meet permission is granted."
       : explain(e);
     await save(key, { meet_sync_status: "failed", meet_sync_error: msg.slice(0, 500) });
+    // Google refused / token expired: retried by the background sync; after the give-up window it
+    // becomes Data Unavailable and the Academic Head gets a sync-issue notice (never an early-ending alert).
+    const pol = await loadDurationPolicy();
+    const over = Date.now() > new Date(istTs(info.date, info.endMin)).getTime() + pol.giveUpHours * 3600e3;
+    await saveDuration(key, { duration_status: over ? "unavailable" : "sync_failed", duration_reason: msg.slice(0, 500), duration_checked_at: new Date().toISOString(), expected_minutes: info.endMin - info.startMin });
+    if (over) await notifySyncIssue(info, "Google Meet report could not be read — " + msg.slice(0, 300));
     throw new MeetError(502, "REPORT", msg);
   }
+}
+
+// ── Class DURATION: verdict, Academic Head alert, background reconciliation ──────────────
+// Calculation lives in duration.ts (pure). Written to columns added by
+// 20261126_live_class_duration.sql — if that migration hasn't run, the Meet report itself still
+// syncs (saveDuration swallows the missing-column error).
+const ivJson = (iv: [number, number][]) => mergeIntervals(iv as Iv[]).map(([a, b]) => ({ start: new Date(a).toISOString(), end: new Date(b).toISOString() }));
+
+export async function loadDurationPolicy(): Promise<DurationPolicy> {
+  const { data } = await adminClient().from("academic_duration_policy").select("grace_minutes,reconcile_delay_minutes,give_up_hours").eq("id", 1).maybeSingle().then((r) => r, () => ({ data: null }));
+  return {
+    graceMinutes: Math.max(0, Number(data?.grace_minutes ?? DEFAULT_POLICY.graceMinutes) || 0),
+    reconcileDelayMinutes: Math.max(5, Number(data?.reconcile_delay_minutes ?? DEFAULT_POLICY.reconcileDelayMinutes) || DEFAULT_POLICY.reconcileDelayMinutes),
+    giveUpHours: Math.max(6, Number(data?.give_up_hours ?? DEFAULT_POLICY.giveUpHours) || DEFAULT_POLICY.giveUpHours),
+  };
+}
+
+async function saveDuration(key: string, patch: Record<string, unknown>) {
+  const { data, error } = await adminClient().from(T).update(patch).eq("occurrence_key", key).select().maybeSingle();
+  if (error) { console.warn("duration save skipped:", error.message); return null; }
+  return data;
+}
+
+/** Academic Head(s) from HR roles — never all employees. */
+async function academicHeads(): Promise<{ id: string; email: string }[]> {
+  const { data } = await adminClient().from("hr_employees").select("id,portal_email,system_role,designation,employment_status,account_type")
+    .then((r) => r, () => ({ data: [] as any[] }));
+  return (data || []).filter((e: any) => e.portal_email && String(e.account_type || "") !== "system"
+      && !["exited", "inactive"].includes(String(e.employment_status || "active").toLowerCase())
+      && (String(e.system_role || "").toLowerCase() === "academic_head" || /^(senior |junior )?academic head$/i.test(String(e.designation || "").trim())))
+    .map((e: any) => ({ id: e.id, email: String(e.portal_email).toLowerCase() }));
+}
+
+async function notifyHeads(n: { type: string; dedupe: string; title: string; message: string; link: string; entity: string; metadata: Record<string, unknown> }) {
+  const heads = await academicHeads();
+  if (!heads.length) return 0;
+  const rows = heads.map((h) => ({ recipient_email: h.email, recipient_employee_id: h.id, type: n.type, title: n.title, message: n.message,
+    entity_type: "live_class", entity_id: n.entity, dedupe_key: n.dedupe, link: n.link, metadata: n.metadata }));
+  const { error } = await adminClient().from("erp_notifications").upsert(rows, { onConflict: "recipient_email,dedupe_key", ignoreDuplicates: true });
+  if (error) console.warn("duration notify:", error.message);
+  return error ? 0 : rows.length;
+}
+async function resolveHeadNotif(dedupe: string) {
+  await adminClient().from("erp_notifications").update({ resolved_at: new Date().toISOString() }).eq("dedupe_key", dedupe).is("resolved_at", null).then(() => {}, () => {});
+}
+
+const longDate = (d: string) => new Date(d + "T00:00:00Z").toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" });
+
+async function applyDuration(info: ClassInfo, row: any, x: { schedStart: number; schedEnd: number; meetingEnd: number | null; trainers: { trainer_id: string; name: string; assigned: boolean; iv: Iv[] }[] }) {
+  if (!row || row.class_status === "cancelled") return row;
+  if (row.duration_status === "excused") return row;                 // Academic Head authorised a shorter session
+  const policy = await loadDurationPolicy();
+  const v = durationVerdict({ ...x, now: Date.now(), policy });
+  const now = new Date().toISOString();
+  const patch: Record<string, unknown> = {
+    expected_minutes: v.expected_minutes, trainer_seconds: v.trainer_seconds, trainer_coverage_seconds: v.coverage_seconds,
+    trainer_presence: v.trainers, duration_difference_minutes: v.difference_minutes, duration_shortfall_minutes: v.shortfall_minutes,
+    duration_status: v.status, duration_reason: v.reason, duration_checked_at: now,
+    duration_verified_at: v.final && (v.status === "verified" || v.status === "short") ? now : null,
+  };
+  let saved = await saveDuration(info.key, patch);
+  if (!saved) return row;
+  const dedupe = "class_duration_short:" + info.key;
+  if (v.status === "short") {
+    // Exactly once per class: the conditional update is the lock (two syncs can't both win).
+    const { data: won } = await adminClient().from(T).update({ duration_alert_status: "sent", duration_alert_at: now })
+      .eq("occurrence_key", info.key).or("duration_alert_status.is.null,duration_alert_status.eq.none").select("occurrence_key");
+    if (won && won.length) {
+      const tName = info.trainer?.name || "The trainer", counted = Math.round(v.coverage_seconds / 60);
+      const sent = await notifyHeads({
+        type: "class_duration_short", dedupe, entity: info.key, link: "liveclass:" + info.key,
+        title: `Class Duration Alert — ${tName}`,
+        message: `Trainer ${tName}'s class ${info.batchName} on ${longDate(info.date)} ran ${counted} min of the required ${v.expected_minutes} min (short by ${v.shortfall_minutes} min, Google Meet connected time).`,
+        metadata: { trainer: tName, trainer_id: info.trainer?.id || null, batch: info.batchName, date: info.date, expected_minutes: v.expected_minutes,
+          actual_minutes: counted, shortfall_minutes: v.shortfall_minutes, occurrence_key: info.key },
+      });
+      await logEvent(info.key, "Duration alert", `Short by ${v.shortfall_minutes} min — Academic Head notified (${sent})`, "system");
+    }
+  } else if (v.final && v.status === "verified" && saved.duration_alert_status === "sent") {
+    // A later, fuller Meet report (late reconnect published by Google) clears an earlier alert.
+    await resolveHeadNotif(dedupe);
+    saved = (await saveDuration(info.key, { duration_alert_status: "resolved" })) || saved;
+  }
+  if (v.final && v.status === "unavailable") await notifySyncIssue(info, v.reason || "Duration could not be verified.");
+  return saved;
+}
+
+/** Meet report not available yet. After the give-up window it becomes Data Unavailable (never 0 min, never an early-ending alert). */
+async function durationWaiting(info: ClassInfo, row: any, schedEnd: number, inProgress: boolean) {
+  if (!row || row.class_status === "cancelled" || row.duration_status === "excused") return row;
+  const policy = await loadDurationPolicy();
+  const now = Date.now();
+  if (now < schedEnd + policy.giveUpHours * 3600e3) {
+    return saveDuration(info.key, { duration_status: inProgress ? "live" : "processing", duration_reason: row.meet_sync_error || null, duration_checked_at: new Date().toISOString(), expected_minutes: info.endMin - info.startMin });
+  }
+  const reason = "No Google Meet record was found for this class within " + policy.giveUpHours + " h (nobody joined this Meet link, the class ran on another link, or Google did not publish the report).";
+  const saved = await saveDuration(info.key, { duration_status: "unavailable", duration_reason: reason, duration_checked_at: new Date().toISOString(), expected_minutes: info.endMin - info.startMin });
+  await notifySyncIssue(info, reason);
+  return saved;
+}
+
+async function notifySyncIssue(info: ClassInfo, reason: string) {
+  await notifyHeads({
+    type: "class_duration_unverified", dedupe: "class_duration_unverified:" + info.key, entity: info.key, link: "liveclass:" + info.key,
+    title: `Class duration not verified — ${info.batchName}`,
+    message: `${longDate(info.date)} · ${info.trainer?.name || "trainer"}: ${reason} This is a data issue, not an early-ending finding.`,
+    metadata: { batch: info.batchName, date: info.date, trainer: info.trainer?.name || null, occurrence_key: info.key },
+  });
+}
+
+/** Academic Head: this shorter session was authorised → no alert, excluded from short counts. */
+export async function excuseDuration(a: JarvisAuthContext, key: string, reason: string, undo = false) {
+  if (!canManage(a)) throw new MeetError(403, "FORBIDDEN", "Only the Academic Head can authorise a shorter session.");
+  const row = await getRow(key);
+  if (!row) throw new MeetError(404, "NOT_FOUND", "Class not found.");
+  if (undo) {
+    const r = await saveDuration(key, { duration_status: "processing", duration_excused_by: null, duration_excused_reason: null, duration_alert_status: "none" });
+    await logEvent(key, "Duration authorisation removed", null, a.email);
+    return { row: r };
+  }
+  if (!reason.trim()) throw new MeetError(400, "REASON", "Add a reason for the authorised shorter session.");
+  const r = await saveDuration(key, { duration_status: "excused", duration_excused_by: a.email, duration_excused_reason: reason.slice(0, 300) });
+  if (!r) throw new MeetError(409, "MIGRATION", "Run 20261126_live_class_duration.sql first.");
+  await resolveHeadNotif("class_duration_short:" + key);
+  await logEvent(key, "Shorter session authorised", reason.slice(0, 300), a.email);
+  return { row: r };
+}
+
+export async function setDurationPolicy(a: JarvisAuthContext, graceMinutes: number) {
+  if (!canManage(a)) throw new MeetError(403, "FORBIDDEN", "Only the Academic Head can change the duration policy.");
+  const g = Math.max(0, Math.min(30, Math.round(Number(graceMinutes) || 0)));
+  const { error } = await adminClient().from("academic_duration_policy").upsert({ id: 1, grace_minutes: g, updated_by: a.email, updated_at: new Date().toISOString() });
+  if (error) throw new MeetError(409, "MIGRATION", "Run 20261126_live_class_duration.sql first.");
+  return { graceMinutes: g };
+}
+
+/** Background: every ended class with a Meet link whose duration isn't final yet → sync its
+ *  report as the meeting's owner. Runs from pg_cron (no browser needed) and the Live Classes queue. */
+export async function reconcileDurations(a: JarvisAuthContext, budgetMs = 45_000) {
+  const sb = adminClient(), t0 = Date.now();
+  const from = addDay(today(), -3);
+  const { data, error } = await sb.from(T).select("occurrence_key,class_date,start_time,end_time,class_status,duration_status,duration_checked_at,google_meet_url,trainer_id,google_organizer_kind,google_organizer_employee_id")
+    .eq("class_status", "scheduled").not("google_meet_url", "is", null).gte("class_date", from).lte("class_date", today())
+    .or("duration_status.is.null,duration_status.in.(pending,live,processing,sync_failed)")
+    .order("class_date").order("start_time").limit(40);
+  if (error) return { checked: 0, error: error.message };
+  let checked = 0;
+  for (const row of data || []) {
+    if (Date.now() - t0 > budgetMs) break;
+    const [eh, em] = String(row.end_time || "").split(":").map(Number);
+    if (!Number.isFinite(eh) || Date.now() < new Date(istTs(row.class_date, eh * 60 + (em || 0))).getTime()) continue;   // not ended yet
+    // Back off: re-check a class at most every 10 min.
+    if (row.duration_checked_at && Date.now() - new Date(row.duration_checked_at).getTime() < 10 * 60e3) continue;
+    const owner = await actorForRow(row).catch(() => null);
+    if (!owner) continue;
+    await runAs(owner, () => syncMeetReport(a, row.occurrence_key, hintOf(row))).catch(() => {});
+    checked++;
+    await sleep(800);
+  }
+  return { checked };
 }
 
 /** Attendance confirmed in Class & Attendance (the only place attendance is saved) → mark reviewed. */
