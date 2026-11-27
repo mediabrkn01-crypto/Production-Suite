@@ -27,6 +27,7 @@
 //   HR admin (System Role hr_admin or HR admin login) · leadership (founder / co-founder /
 //   director / management account)                → ANY active employee in ANY department
 //   Department head / Operations Manager           → ANY active employee in ANY department
+//   Class Coordinator (Academics / HR)              → own department + Media / Production
 //   everyone else                                  → cannot assign
 // (assignableDivisions in _shared/aura/rules.ts — assigning only; what a head may SEE of other
 // departments still follows authorizedDivisions.)
@@ -94,7 +95,7 @@ Deno.serve(async (req) => {
     const orgWide = tier === "manager" || hrAdmin;
     const ad = authorizedDivisions(me, tier);
     const depts: "*" | string[] = orgWide || ad === "*" ? "*" : ad;      // what the caller manages / sees
-    const assignTo = assignableDivisions(tier, hrAdmin);                    // who the caller may assign work to
+    const assignTo = assignableDivisions(tier, hrAdmin, me);                    // who the caller may assign work to
     const canOverride = orgWide;
     const actor = me.full_name || auth.name;
     const actorRole = hrAdmin && tier !== "manager" ? "HR" : clean(me.designation) || "Your manager";

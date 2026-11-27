@@ -1167,6 +1167,10 @@
         return '<option value="' + esc(e.id) + '"' + (String(selId) === String(e.id) ? ' selected' : '') + (ok ? '' : ' disabled') + '>' + esc(e.full_name) + (e.designation ? ' — ' + esc(e.designation) : '') + (ok ? '' : ' (no login)') + (dep ? '' : ' · ' + esc(DIV[e.division] || e.division || '')) + '</option>'; }).join('');
     }
     function openForm(id) {
+      // Server boards: the departments this person may assign to come from the work function.
+      // Never build the form on the page's own default (that showed only the page's department
+      // when Assign was clicked before the scope arrived).
+      if (o.server && !S.scopeReady) { (S.scopeP || Promise.resolve()).then(function () { openForm(id); }); return; }
       var t = id ? rowById(id) : null, files = [];
       var e0 = t ? empForTask(t) : null;
       var dep0 = t ? (t.department || (e0 && e0.division) || '') : (deps && deps.length === 1 ? deps[0] : '');
@@ -1416,7 +1420,8 @@
     }
     el.innerHTML = '<div class="bw-empty">Loading work assignments…</div>';
     loadEmps().then(load).then(render);
-    if (o.server) workApi('scope').then(function (j) { S.assign = j.assign_departments === '*' ? null : (j.assign_departments || []); render(); }, function () {});
+    if (o.server) S.scopeP = workApi('scope').then(function (j) { S.assign = j.assign_departments === '*' ? null : (j.assign_departments || []); S.scopeReady = true; render(); },
+      function (e) { S.scopeReady = true; toast('warning', 'Could not load which departments you can assign to (' + (e && e.message || e) + ') — showing your own department only.'); });
     liveTeamBlocks();
     if (window.BELive) BELive.on('bework-mgr' + (deps ? '-' + deps.join('_') : ''), ['assignments', 'hr_employees', 'assignment_members'], function (evs, info) {
       if (info.resync || (evs || []).some(function (e) { return e.table === 'hr_employees'; })) loadEmps().then(load); else load();

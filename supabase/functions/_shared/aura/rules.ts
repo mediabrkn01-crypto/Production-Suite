@@ -70,8 +70,16 @@ export function awardDivisions(c: Caller): "*" | string[] {
  *  organisation; normal employees to no one. This grants the assign action only: what a caller
  *  may SEE of other departments still follows authorizedDivisions(). */
 export const ASSIGN_ANYWHERE_TIERS = ["manager", "operational_manager", "head"];
-export function assignableDivisions(tier: string, hrAdmin = false): "*" | string[] {
-  return hrAdmin || ASSIGN_ANYWHERE_TIERS.includes(tier) ? "*" : [];
+/** Class Coordinator (Academics or HR): assigns within their OWN department plus Media / Production
+ *  — never organisation-wide. Matched on the designation (hr_designations "Class Coordinator"). */
+export const isClassCoordinator = (e: Row | undefined) => !!e && /\bclass\s*coordinator\b/i.test(clean(e.designation));
+export const COORDINATOR_EXTRA_DIVISIONS = ["production"];
+export function assignableDivisions(tier: string, hrAdmin = false, me?: Row): "*" | string[] {
+  if (hrAdmin || tier === "manager") return "*";
+  // A coordinator who is also an Operations Manager (extra managed departments) keeps that reach.
+  if (isClassCoordinator(me) && tier !== "operational_manager")
+    return [...new Set([String(me!.division || ""), ...COORDINATOR_EXTRA_DIVISIONS].filter(Boolean))];
+  return ASSIGN_ANYWHERE_TIERS.includes(tier) ? "*" : [];
 }
 
 
