@@ -163,11 +163,11 @@
   // Server-checked create path (supabase/functions/work): org-wide HR / leadership assignment and
   // multi-person projects. Used when a board is mounted with { server: true }.
   async function workApi(action, body) {
-    var B = window.BESession || {}, tk = B.ensure ? await B.ensure() : (B.token ? B.token() : null);
+    var B = window.BESession || {}, em = workApi.email || undefined, tk = B.ensure ? await B.ensure(em) : (B.token ? B.token(em) : null);
     if (!tk) throw new Error('Your session has expired. Please sign in again.');
     var r = await fetch(B.url + '/functions/v1/work', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: B.anonKey, Authorization: 'Bearer ' + B.anonKey, 'x-erp-session': tk }, body: JSON.stringify(Object.assign({ action: action }, body || {})) });
     var j = {}; try { j = await r.json(); } catch (_) {}
-    if (r.status === 401 && !(body && body._retry) && B.clear && B.ensure && j.code === 'SESSION_EXPIRED') { try { B.clear(B.currentEmail()); } catch (_) {} if (await B.ensure()) return workApi(action, Object.assign({}, body || {}, { _retry: true })); }
+    if (r.status === 401 && !(body && body._retry) && B.clear && B.ensure && j.code === 'SESSION_EXPIRED') { try { B.clear(em || B.currentEmail()); } catch (_) {} if (await B.ensure(em)) return workApi(action, Object.assign({}, body || {}, { _retry: true })); }
     if (!r.ok) throw new Error(j.error || 'Work assignment is unavailable right now.');
     return j;
   }
@@ -902,6 +902,7 @@
   function mountManager(el, o) {
     css();
     var db = o.db, actor = (o.actor && o.actor.name) || 'Manager', deps = o.departments || null;
+    if (o.actor && o.actor.email) workApi.email = String(o.actor.email).trim().toLowerCase();   // the page's signed-in account
     var S = { rows: [], emps: [], tab: 'active', dep: '', emp: '', pri: '', month: '', from: '', to: '', q: '', ready: false, cols: true, teams: false, mem: {} };
     el.classList.add('bw');
 

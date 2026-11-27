@@ -25,6 +25,12 @@
   /** The email of whoever is signed in to this portal right now. */
   function currentEmail() {
     try { if (typeof activeEmail !== 'undefined' && activeEmail) return norm(activeEmail); } catch (_) {}
+    // Academics keeps its signed-in user in `currentUser` (username = login email) and never sets
+    // activeEmail. Without this the Academic page fell through to be_active_email — the LAST
+    // account used on this browser in another portal — so server-checked features (Work
+    // Assignment scope, Aura, Calendar, Share…) asked for the wrong account's token and failed
+    // with "session expired" (or would have acted as that other account).
+    try { if (typeof currentUser !== 'undefined' && currentUser && currentUser.username && /@/.test(currentUser.username)) return norm(currentUser.username); } catch (_) {}
     try { var a = localStorage.getItem('be_active_email'); if (a) return norm(a); } catch (_) {}
     try { var s = JSON.parse(localStorage.getItem('be_media_academic_session') || 'null'); if (s && s.email) return norm(s.email); } catch (_) {}
     return '';
