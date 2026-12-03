@@ -13,6 +13,10 @@
  *  - Completed date = submitted_at, else approved_at; blank when neither was recorded.
  *  - Reworked = a rework reason was recorded, or it is in rework now.
  *  - Reassigned = a work_reassigned / assignee-changing edit entry exists in hr_audit_log.
+ *  - Outputs = what was actually delivered (work-output-count.js): the files in each delivery
+ *    (or the count the employee entered, e.g. 10 posters in one folder), INCLUDING every earlier
+ *    delivery that was sent back for rework. Rework rounds = times it was sent back. One assigned
+ *    "Poster design" with 10 posters = 1 work, 10 outputs; a video reworked twice = 3 deliveries.
  *    Each task is counted ONCE, for its current assignee — never twice.
  * PDF: jsPDF (already loaded by index.html), tables + charts drawn directly.
  * ==========================================================================*/
@@ -51,7 +55,8 @@
   async function loadData() {
     var d = db(); if (!d) throw new Error('Not connected.');
     var res = await Promise.all([
-      d.from('assignments').select('id,topic,type,assigned_to,employee_email,assigned_by,assigned_date,date,status,priority,manager_approved,submitted_at,approved_at,rework_reason,cancelled_at').neq('status', 'cancelled'),
+      // '*' (not a column list): output_count / history may not exist on older databases.
+      d.from('assignments').select('*').neq('status', 'cancelled'),
       d.from('hr_employees').select('full_name,portal_email,division,department,designation,employment_status,account_type'),
       d.from('hr_audit_log').select('action,meta,created_at').in('action', ['work_reassigned', 'work_assignment_edited']).order('created_at', { ascending: true })
     ]);
@@ -84,18 +89,20 @@
     items = items.map(function (a) {
       var b = bucket(a), h = data.hist[String(a.id)] || [];
       var open = b === 'pending' || b === 'inprogress' || b === 'rework';
+      var oc = window.WorkOutputCount ? window.WorkOutputCount.ofTask(a) : { outputs: b === 'completed' ? 1 : 0, reworkRounds: a.rework_reason ? 1 : 0, deliveries: b === 'completed' ? 1 : 0 };
       return {
+        outputs: oc.outputs, reworkRounds: oc.reworkRounds, deliveries: oc.deliveries,
         id: a.id, topic: a.topic || 'Untitled', type: a.type || '—', assignee: a.assigned_to || a.employee_email || '—',
         email: String(a.employee_email || '').toLowerCase(), assigned: day(a.assigned_date), target: day(a.date),
         done: b === 'completed' ? completedOn(a) : '', b: b, approved: !!a.manager_approved, priority: prio(a),
         overdue: open && !!a.date && day(a.date) < today,
-        reworked: !!(a.rework_reason && String(a.rework_reason).trim()) || b === 'rework',
+        reworked: oc.reworkRounds > 0 || !!(a.rework_reason && String(a.rework_reason).trim()) || b === 'rework',
         reassigned: h.length > 0, original: h.length ? h[0].from : ''
       };
     }).sort(function (x, z) { return x.assigned === z.assigned ? String(x.topic).localeCompare(z.topic) : x.assigned.localeCompare(z.assigned); });
-    var c = { total: items.length, overdue: 0, reworked: 0, reassigned: 0, approved: 0 };
+    var c = { total: items.length, overdue: 0, reworked: 0, reassigned: 0, approved: 0, outputs: 0, reworkRounds: 0 };
     ORDER.forEach(function (k) { c[k] = 0; });
-    items.forEach(function (i) { c[i.b]++; if (i.overdue) c.overdue++; if (i.reworked) c.reworked++; if (i.reassigned) c.reassigned++; if (i.approved) c.approved++; });
+    items.forEach(function (i) { c[i.b]++; c.outputs += i.outputs; c.reworkRounds += i.reworkRounds; if (i.overdue) c.overdue++; if (i.reworked) c.reworked++; if (i.reassigned) c.reassigned++; if (i.approved) c.approved++; });
     c.pct = c.total ? Math.round(c.completed / c.total * 100) : 0;
     // Completions per day of the month (only items with a recorded completion date in this month).
     var dim = new Date(y, m, 0).getDate(), daily = [], dated = 0;
@@ -104,8 +111,8 @@
     // Per-employee breakdown (team report).
     var per = {};
     items.forEach(function (it) {
-      var p = per[it.email || it.assignee] || (per[it.email || it.assignee] = { name: it.assignee, total: 0, completed: 0, inprogress: 0, pending: 0, rework: 0, rejected: 0, overdue: 0 });
-      p.total++; p[it.b]++; if (it.overdue) p.overdue++;
+      var p = per[it.email || it.assignee] || (per[it.email || it.assignee] = { name: it.assignee, total: 0, completed: 0, inprogress: 0, pending: 0, rework: 0, rejected: 0, overdue: 0, outputs: 0, reworkRounds: 0 });
+      p.total++; p[it.b]++; p.outputs += it.outputs; p.reworkRounds += it.reworkRounds; if (it.overdue) p.overdue++;
     });
     var people = Object.keys(per).map(function (k) { var p = per[k]; p.pct = p.total ? Math.round(p.completed / p.total * 100) : 0; return p; })
       .sort(function (a, b) { return b.completed - a.completed || b.total - a.total || a.name.localeCompare(b.name); });
@@ -193,19 +200,19 @@
       el('mwr-pdf').onclick = function () { downloadPDF(R); };
       return;
     }
-    var tiles = '<div class="mwr-tiles">' + tile(c.total, 'Total work') + tile(c.completed, 'Completed', ST.completed.c, c.approved + ' approved') + tile(c.inprogress, 'In progress', ST.inprogress.c) +
+    var tiles = '<div class="mwr-tiles">' + tile(c.total, 'Total work') + tile(c.outputs, 'Outputs delivered', '#ff8a3c', 'incl. rework deliveries') + tile(c.completed, 'Completed', ST.completed.c, c.approved + ' approved') + tile(c.inprogress, 'In progress', ST.inprogress.c) +
       tile(c.pending, 'Pending', ST.pending.c) + tile(c.overdue, 'Overdue', c.overdue ? '#f87171' : '', 'open & past due') + tile(c.pct + '%', 'Completion') + '</div>' +
-      '<div class="mwr-mini">Rework: <b>' + c.reworked + '</b> · Reassigned: <b>' + c.reassigned + '</b> · Rejected: <b>' + c.rejected + '</b>' + (R.mode === 'team' ? ' · Team members: <b>' + R.people.length + '</b>' : '') + '</div>';
+      '<div class="mwr-mini">Rework: <b>' + c.reworked + '</b> work · <b>' + c.reworkRounds + '</b> round' + (c.reworkRounds === 1 ? '' : 's') + ' · Reassigned: <b>' + c.reassigned + '</b> · Rejected: <b>' + c.rejected + '</b>' + (R.mode === 'team' ? ' · Team members: <b>' + R.people.length + '</b>' : '') + '</div>';
     var charts = '<div class="mwr-charts">' +
       '<div class="mwr-chart"><div class="mwr-ct">Work status distribution</div>' + hbars(ORDER.map(function (k) { return { l: ST[k].t, v: c[k], c: ST[k].c }; }).concat([{ l: 'Overdue', v: c.overdue, c: '#f87171' }]), c.total) + '</div>' +
       (R.dated ? '<div class="mwr-chart"><div class="mwr-ct">Work completed across ' + esc(MONTHS[R.m - 1]) + '</div>' + colsSVG(R.daily, '#22c55e', R.daily.map(function (v, i) { return (i === 0 || (i + 1) % 5 === 0) ? String(i + 1) : ''; })) + '<div class="mwr-note">By completion date (' + R.dated + ' of ' + c.completed + ' completed items have one recorded).</div></div>' : '') +
       (R.mode === 'team' && R.people.length > 1 ? '<div class="mwr-chart"><div class="mwr-ct">Completed by team member</div>' + hbars(R.people.map(function (p) { return { l: p.name, v: p.completed, c: '#ff8a3c' }; }), Math.max.apply(null, R.people.map(function (p) { return p.completed; }))) + '</div>' : '') +
       (R.trend.filter(function (t) { return t.total; }).length >= 3 ? '<div class="mwr-chart"><div class="mwr-ct">Completed work — last 6 months</div>' + colsSVG(R.trend.map(function (t) { return t.completed; }), '#60a5fa', R.trend.map(function (t) { return t.label; })) + '</div>' : '') +
       '</div>';
-    var workRows = function (list) { return list.map(function (i) { return [esc(i.topic) + (i.reworked ? ' <span class="mwr-tag">Rework</span>' : ''), esc(i.type), esc(i.assignee) + (i.reassigned ? '<div class="mwr-sub">from ' + esc(i.original) + '</div>' : ''), fmtD(i.assigned), fmtD(i.target) + (i.overdue ? '<div class="mwr-sub" style="color:var(--fg-red, #f87171)">Overdue</div>' : ''), i.done ? fmtD(i.done) : '—', chip(i.b), esc(i.priority)]; }); };
+    var workRows = function (list) { return list.map(function (i) { return [esc(i.topic) + (i.reworked ? ' <span class="mwr-tag">Rework' + (i.reworkRounds > 1 ? ' ×' + i.reworkRounds : '') + '</span>' : '') + (i.outputs > 1 || i.deliveries > 1 ? '<div class="mwr-sub">' + i.outputs + ' output' + (i.outputs === 1 ? '' : 's') + (i.deliveries > 1 ? ' · ' + i.deliveries + ' deliveries' : '') + '</div>' : ''), esc(i.type), esc(i.assignee) + (i.reassigned ? '<div class="mwr-sub">from ' + esc(i.original) + '</div>' : ''), fmtD(i.assigned), fmtD(i.target) + (i.overdue ? '<div class="mwr-sub" style="color:var(--fg-red, #f87171)">Overdue</div>' : ''), i.done ? fmtD(i.done) : '—', chip(i.b), esc(i.priority)]; }); };
     var H = ['Work', 'Type', 'Assignee', 'Assigned', 'Target', 'Completed', 'Status', 'Priority'];
-    var people = R.mode === 'team' ? '<div class="mwr-sec">Employee breakdown</div>' + table(['Employee', 'Total', 'Completed', 'In progress', 'Pending', 'Rework', 'Overdue', 'Completion'],
-      R.people.map(function (p) { return [esc(p.name), p.total, p.completed, p.inprogress, p.pending, p.rework, p.overdue, p.pct + '%']; })) : '';
+    var people = R.mode === 'team' ? '<div class="mwr-sec">Employee breakdown</div>' + table(['Employee', 'Total', 'Outputs', 'Completed', 'In progress', 'Pending', 'Rework rounds', 'Overdue', 'Completion'],
+      R.people.map(function (p) { return [esc(p.name), p.total, '<b>' + p.outputs + '</b>', p.completed, p.inprogress, p.pending, p.reworkRounds, p.overdue, p.pct + '%']; })) : '';
     var lists = R.mode === 'team'
       ? '<div class="mwr-sec">Work details (' + R.items.length + ')</div>' + table(H, workRows(R.items))
       : '<div class="mwr-sec">Completed work (' + c.completed + ')</div>' + table(H, workRows(R.items.filter(function (i) { return i.b === 'completed'; }))) +
@@ -279,7 +286,7 @@
     doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor.apply(doc, INK); doc.text(txt(title), M, y); y += 16;
     doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor.apply(doc, MUTE);
     doc.text(txt(R.mode === 'team' ? ('Production team  •  ' + R.people.length + ' member' + (R.people.length === 1 ? '' : 's') + ' with work this month') : (R.empDept + '  •  Reporting month: ' + R.label)), M, y); y += 30;
-    var c = R.c, stats = [['Total work', c.total], ['Completed', c.completed], ['In progress', c.inprogress], ['Pending', c.pending], ['Overdue', c.overdue], ['Completion', c.pct + '%'],
+    var c = R.c, stats = [['Total work', c.total], ['Outputs delivered', c.outputs], ['Rework rounds', c.reworkRounds], ['Completed', c.completed], ['In progress', c.inprogress], ['Pending', c.pending], ['Overdue', c.overdue], ['Completion', c.pct + '%'],
       ['Approved', c.approved], ['Rework', c.reworked], ['Reassigned', c.reassigned], ['Rejected', c.rejected]];
     if (R.mode === 'team') stats.push(['Team members', R.people.length]);
     var cols = 3, gw = (W - 2 * M - (cols - 1) * 12) / cols, gh = 58;
@@ -304,9 +311,9 @@
       if (R.trend.filter(function (t) { return t.total; }).length >= 3) colChart('Completed work - last 6 months (by assigned month)', R.trend.map(function (t) { return t.completed; }), R.trend.map(function (t) { return t.label; }), [59, 130, 246]);
       if (R.mode === 'team') {
         section('Employee breakdown');
-        tbl(['Employee', 'Total', 'Done', 'In prog.', 'Pending', 'Rework', 'Overdue', 'Compl.'], R.people.map(function (p) { return [{ t: p.name, b: 1 }, p.total, p.completed, p.inprogress, p.pending, p.rework, p.overdue, p.pct + '%']; }), [150, 45, 45, 50, 50, 50, 50, 50]);
+        tbl(['Employee', 'Total', 'Outputs', 'Done', 'In prog.', 'Pending', 'Rework rnds', 'Overdue', 'Compl.'], R.people.map(function (p) { return [{ t: p.name, b: 1 }, p.total, { t: p.outputs, b: 1 }, p.completed, p.inprogress, p.pending, p.reworkRounds, p.overdue, p.pct + '%']; }), [140, 42, 48, 42, 46, 46, 54, 46, 46]);
       }
-      var wr = function (list) { return list.map(function (i) { return [{ t: i.topic + (i.reworked ? ' (rework)' : ''), b: 1 }, i.type, i.assignee + (i.reassigned ? ' (from ' + i.original + ')' : ''), fmtD(i.assigned), fmtD(i.target) + (i.overdue ? ' - overdue' : ''), i.done ? fmtD(i.done) : '-', { t: ST[i.b].t, rgb: ST[i.b].rgb, b: 1 }, i.priority]; }); };
+      var wr = function (list) { return list.map(function (i) { return [{ t: i.topic + (i.reworked ? ' (rework' + (i.reworkRounds > 1 ? ' x' + i.reworkRounds : '') + ')' : '') + (i.outputs > 1 ? ' - ' + i.outputs + ' outputs' : ''), b: 1 }, i.type, i.assignee + (i.reassigned ? ' (from ' + i.original + ')' : ''), fmtD(i.assigned), fmtD(i.target) + (i.overdue ? ' - overdue' : ''), i.done ? fmtD(i.done) : '-', { t: ST[i.b].t, rgb: ST[i.b].rgb, b: 1 }, i.priority]; }); };
       var WW = [130, 62, 88, 58, 66, 58, 58, 48], HH = ['Work', 'Type', 'Assignee', 'Assigned', 'Target', 'Done', 'Status', 'Priority'];
       if (R.mode === 'team') { section('Work details (' + R.items.length + ')'); tbl(HH, wr(R.items), WW); }
       else {

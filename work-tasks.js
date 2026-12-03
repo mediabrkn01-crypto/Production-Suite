@@ -154,6 +154,55 @@
     if (extra) Object.keys(extra).forEach(function (k) { e[k] = extra[k]; });
     h.push(e); return h;
   }
+  // ── SEND BACK TO ASSIGNER (problem in the assigned work itself — not rework) ───────────────
+  // The employee who RECEIVED the work finds a mistake in the brief (wrong details, missing
+  // material…) and returns it to whoever assigned it with a note. The assigner corrects the task
+  // (Edit) and marks it corrected; the employee is notified. Recorded only in the task history
+  // ('returned' / 'brief_corrected') — status is unchanged, so nothing else in the ERP moves.
+  function briefQuery(t) {
+    var h = Array.isArray(t && t.history) ? t.history : [];
+    for (var i = h.length - 1; i >= 0; i--) { var x = h[i]; if (!x) continue; if (x.action === 'returned') return x; if (x.action === 'brief_corrected') return null; }
+    return null;
+  }
+  async function assignerOf(db, t) {
+    var id = t.created_by_id || t.reviewer_id || null, nm = t.assigned_by || t.created_by || '';
+    var r = { data: null };
+    try {
+      if (id) r = await db.from('hr_employees').select('id,full_name,portal_email').eq('id', id).maybeSingle();
+      if (!r.data && nm) r = await db.from('hr_employees').select('id,full_name,portal_email').ilike('full_name', nm.replace(/[%_]/g, '')).limit(1).maybeSingle();
+    } catch (_) {}
+    return r.data ? { id: r.data.id, name: r.data.full_name, email: lc(r.data.portal_email) } : { id: null, name: nm, email: '' };
+  }
+  function pushNote(db, row) { if (row.recipient_email) db.from('erp_notifications').upsert([row], { onConflict: 'recipient_email,dedupe_key', ignoreDuplicates: true }).then(function () {}, function () {}); }
+  async function sendBackToAssigner(db, id, note, by) {
+    var t = (await db.from('assignments').select('*').eq('id', id).maybeSingle()).data;
+    if (!t) throw new Error('This work no longer exists.');
+    if (!isOpen(t)) throw new Error('Only work that is still open can be sent back.');
+    if (briefQuery(t)) throw new Error('Already sent back — waiting for the assigner to correct it.');
+    var r = await saveRow(db, t.id, { history: histAdd(t, by, 'returned', { note: note }) });
+    if (r.error) throw new Error(r.error.message);
+    var as = await assignerOf(db, t);
+    pushNote(db, { recipient_email: as.email, recipient_employee_id: as.id, type: 'work_returned', title: 'Work sent back to you',
+      message: by + ' sent back “' + (t.topic || 'work') + '”: ' + note, entity_type: 'assignment', entity_id: String(t.id),
+      dedupe_key: 'work-ret:' + t.id + ':' + Date.now(), link: 'work:' + t.id, metadata: { title: t.topic, by: by } });
+    return as;
+  }
+  async function markBriefCorrected(db, id, note, by) {
+    var t = (await db.from('assignments').select('*').eq('id', id).maybeSingle()).data;
+    if (!t) throw new Error('This work no longer exists.');
+    if (!briefQuery(t)) return t;
+    var r = await saveRow(db, t.id, { history: histAdd(t, by, 'brief_corrected', { note: note || undefined }) });
+    if (r.error) throw new Error(r.error.message);
+    pushNote(db, { recipient_email: lc(t.employee_email), recipient_employee_id: t.employee_id || null, type: 'work_corrected', title: 'Work corrected — continue',
+      message: by + ' corrected “' + (t.topic || 'work') + '”' + (note ? ': ' + note : '') + '. Please continue.', entity_type: 'assignment', entity_id: String(t.id),
+      dedupe_key: 'work-fix:' + t.id + ':' + Date.now(), link: 'work:' + t.id, metadata: { title: t.topic, by: by } });
+    return t;
+  }
+  function briefBanner(t, forAssigner) {
+    var q = briefQuery(t); if (!q) return '';
+    return '<div class="bw-warn"><b>↩ Sent back to the assigner</b>' + (q.by ? ' by ' + esc(q.by) : '') + (q.at ? ' · ' + esc(fmtTs(q.at)) : '') + '<br>' + esc(q.note || '') +
+      '<br><small style="opacity:.75">' + (forAssigner ? 'Correct the task (Edit), then press “Corrected — resend”.' : 'Waiting for the assigner to correct it.') + '</small></div>';
+  }
   async function hasCols(db) {
     if (hasCols._v != null) return hasCols._v;
     try { var r = await db.from('assignments').select('scope,history').limit(1); hasCols._v = !r.error; } catch (e) { hasCols._v = false; }
@@ -707,6 +756,8 @@
       case 'rework': return 'Sent back for rework' + (h.output && parseOutput(h.output.asset_link).length ? ' — previous delivery kept' : '');
       case 'rejected': return 'Rejected' + (h.output && parseOutput(h.output.asset_link).length ? ' — submission kept' : '');
       case 'cancelled': return 'Cancelled';
+      case 'returned': return 'Sent back to the assigner' + (h.note ? ': ' + h.note : '');
+      case 'brief_corrected': return 'Corrected by the assigner' + (h.note ? ': ' + h.note : '');
       default: return h.action || 'Update';
     }
   }
@@ -792,7 +843,7 @@
         (list.length ? '<div class="bw-cards">' + list.map(function (t) {
           var isNew = isOpen(t) && !S.known.has(String(t.id));
           return '<button type="button" class="bw-card st-' + state(t) + (isOverdue(t) ? ' od' : '') + (isNew ? ' new' : '') + '" data-id="' + esc(t.id) + '">' +
-            '<h4>' + esc(t.topic || 'Task') + (isTeam(t) ? ' ' + teamBadge() : '') + '</h4>' + (t.deliverable ? '<p style="color:var(--fg-orange, #ffcfa8);font-weight:600">Your part: ' + esc(t.deliverable) + '</p>' : '') + (t.description ? '<p>' + esc(t.description) + '</p>' : '') +
+            '<h4>' + esc(t.topic || 'Task') + (isTeam(t) ? ' ' + teamBadge() : '') + (briefQuery(t) ? ' <span class="bw-projb" style="background:rgba(251,146,60,.14);color:var(--fg-orange, #fb923c);border-color:rgba(251,146,60,.4)">↩ Sent back</span>' : '') + '</h4>' + (t.deliverable ? '<p style="color:var(--fg-orange, #ffcfa8);font-weight:600">Your part: ' + esc(t.deliverable) + '</p>' : '') + (t.description ? '<p>' + esc(t.description) + '</p>' : '') +
             (isTeam(t) ? '<div class="bw-tm">With ' + esc(joinNames(teamNames(S.mem[String(t.id)], me)) || 'your team') + '</div>' : '') +
             '<div class="bw-card-m">' + stPill(t) + priPill(t.priority) + (t.type ? '<span class="bw-pri">' + esc(t.type) + '</span>' : '') + '</div>' +
             (t.progress > 0 && isOpen(t) ? '<div class="bw-prog"><i style="width:' + t.progress + '%"></i></div>' : '') +
@@ -832,6 +883,12 @@
           '<label class="bw-noout"><input type="checkbox" id="bw-noout"><span class="bw-sw" aria-hidden="true"></span><span><b>No output</b><small>Nothing to upload or link — the work was done outside the ERP.</small></span></label>' +
           '<div class="bw-files" id="bw-sfl"></div><label class="bw-drop" id="bw-sfl-lbl"><input type="file" multiple hidden id="bw-sf"><span data-sflt>📎 Attach finished files (image, video, PDF, document, ZIP…)</span></label><input id="bw-out" type="url" placeholder="Or a link — Google Drive, Docs, YouTube…"><textarea id="bw-subnote" placeholder="Short note for your manager (optional)"></textarea><div style="display:flex;justify-content:flex-end"><button class="bw-btn green" data-a="dosubmit">Submit as completed</button></div></div>' : '';
       if (media && (k === 'progress' || k === 'rework')) extra += '<div class="bw-note">This is Media work — you can also submit it from the Media Suite as usual.</div>';
+      var bq = briefQuery(t);
+      if (bq) extra = briefBanner(t, false) + extra;
+      else if (isOpen(t)) {
+        acts = '<button class="bw-btn ghost" data-a="ret">Send back to assigner</button>' + acts;
+        extra += '<div class="bw-f" id="bw-ret" hidden><span class="bw-l">What is wrong in this work? <em>— the assigner is notified</em></span><textarea id="bw-retn" placeholder="e.g. The student name is misspelt; the poster size isn’t given"></textarea><div style="display:flex;justify-content:flex-end"><button class="bw-btn pri" data-a="doret">Send back</button></div></div>';
+      }
       modal(detailHTML(t, { extra: extra, members: mem, teamBlock: teamBlock }) + '<div class="bw-mf"><button class="bw-btn ghost" data-bw-close>Close</button>' + acts + '</div>', function (ov, close) {
         var ob = ov.querySelector('.bw-out'); if (ob) wirePreviews(ob, parseOutput(t.asset_link));
         if (team) wireTeam(ov, db, t, { email: me, name: name }, null, { me: me, canContribute: isOpen(t), canPost: isOpen(t) });
@@ -851,6 +908,12 @@
         ov.querySelectorAll('[data-a]').forEach(function (b) {
           b.onclick = async function () {
             var a = b.dataset.a;
+            if (a === 'ret') { ov.querySelector('#bw-ret').hidden = false; ['#bw-upd', '#bw-sub'].forEach(function (s) { var x = ov.querySelector(s); if (x) x.hidden = true; }); ov.querySelector('#bw-retn').focus(); return; }
+            if (a === 'doret') { var rn = ov.querySelector('#bw-retn').value.trim(); if (!rn) { toast('warning', 'Write what is wrong so the assigner can fix it.'); return; }
+              b.disabled = true;
+              try { var as = await sendBackToAssigner(db, t.id, rn, name); toast('success', 'Sent back to ' + (as.name || 'the assigner') + '.'); close(); load(); }
+              catch (err) { toast('error', err.message || String(err)); b.disabled = false; }
+              return; }
             if (a === 'update') { ov.querySelector('#bw-upd').hidden = false; ov.querySelector('#bw-sub').hidden = true; ov.querySelector('#bw-note').focus(); return; }
             if (a === 'submit') { ov.querySelector('#bw-sub').hidden = false; ov.querySelector('#bw-upd').hidden = true; ov.querySelector('#bw-out').focus(); return; }
             b.disabled = true;
@@ -1012,7 +1075,7 @@
             var out = outputSummary(t), when = t.completed_at || t.submitted_at;
             var late = when && t.date && String(fmtIso(when)) > String(t.date).slice(0, 10);
             return '<div class="bw-row" data-id="' + esc(t.id) + '" data-be-peek="' + esc(peekText(t)) + '">' +
-              '<div class="bw-tt"><b>' + esc(t.topic || 'Task') + (isTeam(t) ? ' ' + teamBadge() : '') + (t.project_id ? ' <span class="bw-projb">Project</span>' : '') + '</b><span>' + (t.deliverable ? esc(t.deliverable) + ' · ' : '') + esc(t.type || 'Task') + (isTeam(t) && t.final_submitted_by ? ' · submitted by ' + esc(t.final_submitted_by) : '') + (t.completed_at && state(t) === 'completed' ? ' · done ' + esc(fmtTs(t.completed_at)) : '') + '</span></div>' +
+              '<div class="bw-tt"><b>' + esc(t.topic || 'Task') + (isTeam(t) ? ' ' + teamBadge() : '') + (t.project_id ? ' <span class="bw-projb">Project</span>' : '') + (briefQuery(t) ? ' <span class="bw-projb" style="background:rgba(251,146,60,.14);color:var(--fg-orange, #fb923c);border-color:rgba(251,146,60,.4)">↩ Sent back</span>' : '') + '</b><span>' + (t.deliverable ? esc(t.deliverable) + ' · ' : '') + esc(t.type || 'Task') + (isTeam(t) && t.final_submitted_by ? ' · submitted by ' + esc(t.final_submitted_by) : '') + (t.completed_at && state(t) === 'completed' ? ' · done ' + esc(fmtTs(t.completed_at)) : '') + '</span></div>' +
               whoCell(t) +
               '<div class="bw-c-by bw-due">' + esc(t.assigned_by || '—') + '</div>' +
               '<div class="bw-c-pri">' + priPill(t.priority) + '</div>' +
@@ -1026,7 +1089,7 @@
           list.slice(0, 300).map(function (t) {
             var pg = t.status === 'Completed' ? 100 : (t.progress || (t.status === 'In Progress' ? 10 : 0));
             return '<div class="bw-row' + (isOverdue(t) ? ' od' : '') + '" data-id="' + esc(t.id) + '" data-be-peek="' + esc(peekText(t)) + '">' +
-              '<div class="bw-tt"><b>' + esc(t.topic || 'Task') + (isTeam(t) ? ' ' + teamBadge() : '') + (t.project_id ? ' <span class="bw-projb">Project</span>' : '') + '</b><span>' + (t.deliverable ? esc(t.deliverable) + ' · ' : '') + esc(t.type || 'Task') + ' · assigned ' + esc(fmtD(t.assigned_date)) + '</span></div>' +
+              '<div class="bw-tt"><b>' + esc(t.topic || 'Task') + (isTeam(t) ? ' ' + teamBadge() : '') + (t.project_id ? ' <span class="bw-projb">Project</span>' : '') + (briefQuery(t) ? ' <span class="bw-projb" style="background:rgba(251,146,60,.14);color:var(--fg-orange, #fb923c);border-color:rgba(251,146,60,.4)">↩ Sent back</span>' : '') + '</b><span>' + (t.deliverable ? esc(t.deliverable) + ' · ' : '') + esc(t.type || 'Task') + ' · assigned ' + esc(fmtD(t.assigned_date)) + '</span></div>' +
               whoCell(t) +
               '<div class="bw-c-pri">' + priPill(t.priority) + '</div>' +
               '<div class="bw-due bw-c-due' + (isOverdue(t) ? ' od' : '') + '">' + esc(t.date ? fmtD(t.date) : '—') + '<small>' + esc(isOpen(t) ? dueText(t) : '') + '</small></div>' +
@@ -1082,12 +1145,13 @@
       // Assigner-reviewed work: decisions go through the work function (the DB refuses browser
       // writes to its review fields). Legacy / Media rows keep the existing rework action.
       var srv = t.review_route === 'assigner', waitRv = needsReview(t), canRv = srv && !!t.can_review;
-      var acts = (open ? '<button class="bw-btn red" data-a="cancel">Cancel task</button>' + (team ? '' : '<button class="bw-btn" data-a="re">Reassign</button>') + '<button class="bw-btn pri" data-a="edit">Edit</button>' : '') +
+      var bqM = open ? briefQuery(t) : null;
+      var acts = (bqM ? '<button class="bw-btn green" data-a="fixed">Corrected — resend</button>' : '') + (open ? '<button class="bw-btn red" data-a="cancel">Cancel task</button>' + (team ? '' : '<button class="bw-btn" data-a="re">Reassign</button>') + '<button class="bw-btn pri" data-a="edit">Edit</button>' : '') +
         (srv ? (waitRv ? '<button class="bw-btn red" data-a="reject">Reject</button><button class="bw-btn" data-a="rework">Send back for rework</button><button class="bw-btn green" data-a="approve">Approve</button>'
                        : (rej && canRv ? '<button class="bw-btn" data-a="rework">Reopen for rework</button>' : ''))
              : (done ? '<button class="bw-btn" data-a="rework">' + (rej ? 'Reopen for rework' : 'Send back for rework') + '</button>' : ''));
       var rvInfo = srv ? '<div class="bw-note">Assigned by <b>' + esc(t.assigned_by || t.created_by || '—') + '</b> — reviewed by the assigner' + (t.manager_approved ? ' · approved by <b>' + esc(t.approved_by || '—') + '</b>' : '') + '.</div>' : '';
-      modal(detailHTML(t, { members: mem, teamBlock: teamBlock, extra: done ? '<div class="bw-f" id="bw-rw" hidden><span class="bw-l">What needs to change?' + (team ? ' <em>— every team member is notified</em>' : '') + '</span><textarea id="bw-rwn" placeholder="Explain what to fix"></textarea><div style="display:flex;justify-content:flex-end"><button class="bw-btn pri" data-a="dorework">Send back</button></div></div>' + rvInfo : rvInfo }) +
+      modal(detailHTML(t, { members: mem, teamBlock: teamBlock, extra: (bqM ? briefBanner(t, true) + '<div class="bw-f" id="bw-fix" hidden><span class="bw-l">Note to the employee <em>optional</em></span><textarea id="bw-fixn" placeholder="e.g. Fixed the name; size is 1080×1350"></textarea><div style="display:flex;justify-content:flex-end"><button class="bw-btn pri" data-a="dofix">Send corrected work</button></div></div>' : '') + (done ? '<div class="bw-f" id="bw-rw" hidden><span class="bw-l">What needs to change?' + (team ? ' <em>— every team member is notified</em>' : '') + '</span><textarea id="bw-rwn" placeholder="Explain what to fix"></textarea><div style="display:flex;justify-content:flex-end"><button class="bw-btn pri" data-a="dorework">Send back</button></div></div>' + rvInfo : rvInfo) }) +
         '<div class="bw-mf"><button class="bw-btn ghost" data-bw-close>Close</button>' + acts + '</div>', function (ov, close) {
         var ob = ov.querySelector('.bw-out'); if (ob) wirePreviews(ob, parseOutput(t.asset_link));
         if (team) { wireTeam(ov, db, t, { email: actorEmail, name: actor }, null, teamOpts); wireManage(ov, t); }
@@ -1095,6 +1159,11 @@
           b.onclick = async function () {
             var a = b.dataset.a;
             if (a === 'edit') { close(); openForm(t.id); return; }
+            if (a === 'fixed') { ov.querySelector('#bw-fix').hidden = false; ov.querySelector('#bw-fixn').focus(); return; }
+            if (a === 'dofix') { b.disabled = true;
+              try { await markBriefCorrected(db, t.id, ov.querySelector('#bw-fixn').value.trim(), actor); toast('success', 'Marked corrected — ' + (t.assigned_to || 'the employee') + ' has been notified.'); close(); load(); }
+              catch (err) { toast('error', err.message || String(err)); b.disabled = false; }
+              return; }
             if (a === 're') { close(); reassign([t.id]); return; }
             if (a === 'rework' || a === 'reject') { var rw = ov.querySelector('#bw-rw'); rw.hidden = false; rw.dataset.mode = a;
               rw.querySelector('.bw-l').firstChild.textContent = a === 'reject' ? 'Why is it rejected? ' : 'What needs to change? ';
@@ -1112,7 +1181,7 @@
             if (a === 'dorework') { var n = ov.querySelector('#bw-rwn').value.trim(); if (!n) { toast('warning', 'Explain what needs to change.'); return; }
               var vno = (Array.isArray(t.history) ? t.history : []).filter(function (h) { return h.output && parseOutput(h.output.asset_link).length; }).length + 1;
               var r = await saveRow(db, t.id, { status: 'Rework Required', rework_reason: n, reviewed_by: actor, reviewed_at: new Date().toISOString(), completed_at: null, manager_approved: false,
-                history: histAdd(t, actor, 'rework', { note: n, version: vno, output: { asset_link: t.asset_link || '', submitted_at: t.submitted_at || t.completed_at || null, note: outputNote(t) } }) });
+                history: histAdd(t, actor, 'rework', { note: n, version: vno, output: { asset_link: t.asset_link || '', output_count: t.output_count || null, submitted_at: t.submitted_at || t.completed_at || null, note: outputNote(t) } }) });
               if (r.error) { toast('error', 'Could not save: ' + r.error.message); return; } toast('success', 'Sent back for rework.'); close(); load(); return; }
             if (a === 'cancel') { if (!(await confirmBox('"' + (t.topic || 'This task') + '" will be cancelled. It stays in history.', 'Cancel this task?', 'Cancel task'))) return;
               var r2 = await saveRow(db, t.id, { status: 'cancelled', cancelled_at: new Date().toISOString(), cancelled_by: actor, history: histAdd(t, actor, 'cancelled') });
@@ -1172,6 +1241,7 @@
       // Never build the form on the page's own default (that showed only the page's department
       // when Assign was clicked before the scope arrived).
       if (o.server && !S.scopeReady) { (S.scopeP || Promise.resolve()).then(function () { openForm(id); }); return; }
+      if (o.server && S.scopeErr && !S._scopeRetried) { S._scopeRetried = true; S.scopeReady = false; loadScope(true).then(function () { openForm(id); S._scopeRetried = false; }); return; }
       var t = id ? rowById(id) : null, files = [];
       var e0 = t ? empForTask(t) : null;
       var dep0 = t ? (t.department || (e0 && e0.division) || '') : (deps && deps.length === 1 ? deps[0] : '');
@@ -1421,8 +1491,15 @@
     }
     el.innerHTML = '<div class="bw-empty">Loading work assignments…</div>';
     loadEmps().then(load).then(render);
-    if (o.server) S.scopeP = workApi('scope').then(function (j) { S.assign = j.assign_departments === '*' ? null : (j.assign_departments || []); S.scopeReady = true; render(); },
-      function (e) { S.scopeReady = true; toast('warning', 'Could not load which departments you can assign to (' + (e && e.message || e) + ') — showing your own department only.'); });
+    // Which departments this person may assign to (server). Retried when Assign is opened if it
+    // failed (e.g. the sign-in token wasn't ready yet) — never stuck on the page's own department.
+    function loadScope(loud) {
+      S.scopeP = workApi('scope').then(function (j) { S.assign = j.assign_departments === '*' ? null : (j.assign_departments || []); S.scopeErr = null; S.scopeReady = true; render(); },
+        function (e) { S.scopeReady = true; S.scopeErr = (e && e.message) || String(e);
+          if (loud) toast('warning', 'Only your own department is available: ' + S.scopeErr + ' Sign out and sign in again on the main login page to assign to other departments.'); });
+      return S.scopeP;
+    }
+    if (o.server) loadScope(false);
     liveTeamBlocks();
     if (window.BELive) BELive.on('bework-mgr' + (deps ? '-' + deps.join('_') : ''), ['assignments', 'hr_employees', 'assignment_members'], function (evs, info) {
       if (info.resync || (evs || []).some(function (e) { return e.table === 'hr_employees'; })) loadEmps().then(load); else load();
@@ -1435,7 +1512,8 @@
   }
 
   var BOARDS = [];
-  window.BEWork = { mountMyTasks: mountMyTasks, mountManager: mountManager, DIV: DIV, isOpen: isOpen, isOverdue: isOverdue };
+  window.BEWork = { mountMyTasks: mountMyTasks, mountManager: mountManager, DIV: DIV, isOpen: isOpen, isOverdue: isOverdue,
+    briefQuery: briefQuery, sendBackToAssigner: sendBackToAssigner, markBriefCorrected: markBriefCorrected };
   // Pages with a board but no My Tasks list (e.g. the Media Head's "Work for other departments"):
   // a work:<id> notification opens the task in the board. mountMyTasks replaces this.
   window.BEWork.openTask = async function (id) {
