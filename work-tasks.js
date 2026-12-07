@@ -38,7 +38,7 @@
   function initials(n) { return String(n || '?').trim().split(/\s+/).map(function (w) { return w[0] || ''; }).slice(0, 2).join('').toUpperCase() || '?'; }
   function lc(s) { return String(s || '').trim().toLowerCase(); }
   function isOpen(t) { return OPEN.indexOf(t.status || 'Pending') > -1; }
-  function isOverdue(t) { return isOpen(t) && t.date && /^\d{4}-\d{2}-\d{2}/.test(t.date) && String(t.date).slice(0, 10) < today(); }
+  function isOverdue(t) { return isOpen(t) && !briefQuery(t) && t.date && /^\d{4}-\d{2}-\d{2}/.test(t.date) && String(t.date).slice(0, 10) < today(); }
   function state(t) {
     var s = t.status || 'Pending';
     if (s === 'cancelled') return 'cancelled';
@@ -697,7 +697,9 @@
     if (onMount) onMount(ov, close);
     return close;
   }
-  function stPill(t) { var k = state(t); return '<span class="bw-st ' + k + '"><i></i>' + STATE_LABEL[k] + '</span>'; }
+  function stPill(t) { var k = state(t);
+    if (isOpen(t) && briefQuery(t)) return '<span class="bw-st rework" title="Sent back to the assigner — waiting for their correction"><i></i>Sent back · with assigner</span>';
+    return '<span class="bw-st ' + k + '"><i></i>' + STATE_LABEL[k] + '</span>'; }
   function priPill(p) { p = p || 'medium'; return '<span class="bw-pri ' + esc(p) + '">' + esc(PRIO_LABEL[p] || p) + '</span>'; }
   function depChip(d) { d = d || 'production'; return '<span class="bw-dep"><i style="background:' + (DIV_COLOR[d] || '#94a3b8') + '"></i>' + esc(DIV[d] || d) + '</span>'; }
 
@@ -820,7 +822,7 @@
         if (!prev.has(id) && isOpen(t)) { alertNew(t, openTask, 'new', others); if (o.onNotify) try { o.onNotify(t); } catch (_) {} }
         else if (prev.has(id) && prevSt[id] !== 'Rework Required' && t.status === 'Rework Required') { alertNew(t, openTask, 'rework', others); if (o.onNotify) try { o.onNotify(t); } catch (_) {} }
       });
-      if (o.onCount) try { o.onCount(S.rows.filter(isOpen).length); } catch (_) {}
+      if (o.onCount) try { o.onCount(S.rows.filter(function (t) { return isOpen(t) && !briefQuery(t); }).length); } catch (_) {}
       render();
     }
     function counts() {
@@ -1246,13 +1248,20 @@
       var e0 = t ? empForTask(t) : null;
       var dep0 = t ? (t.department || (e0 && e0.division) || '') : (deps && deps.length === 1 ? deps[0] : '');
       var depOpts = Object.keys(DIV).filter(canAssignTo);
-      var cats = {}; MEDIA_TYPES.concat(S.rows.map(function (x) { return x.type; })).forEach(function (c) { if (c) cats[c] = 1; });
+      // Category suggestions belong to the chosen department: Media types only for Media work,
+      // otherwise everyday categories + what this department has used before (repainted on change).
+      var GEN_TYPES = ['Report', 'Document', 'Data entry', 'Follow-up', 'Meeting', 'Event', 'Research'];
+      function catsFor(d) {
+        var m = {}; (d === 'production' ? MEDIA_TYPES : GEN_TYPES).concat(S.rows.filter(function (x) { return !d || x.department === d; }).map(function (x) { return x.type; }))
+          .forEach(function (c) { if (c && (d === 'production' || MEDIA_TYPES.indexOf(c) === -1)) m[c] = 1; });
+        return Object.keys(m).slice(0, 8);
+      }
+      var cats = {}; catsFor(dep0).forEach(function (c) { cats[c] = 1; });
       var pr = (t && t.priority) || 'medium';
       modal('<div class="bw-mh"><div><h3>' + (t ? 'Edit task' : 'Assign work') + '</h3><p>' + (t ? 'Changes are saved to the same task and recorded in its history.' : 'The employee is notified instantly in their own portal.') + '</p></div><button class="bw-x" data-bw-close aria-label="Close">✕</button></div>' +
         '<div class="bw-mb">' +
           '<div class="bw-cols"><div class="bw-col-a">' +
-          '<div class="bw-sec">Task</div>' +
-          '<div class="bw-f"><label class="bw-l" for="bw-title">Task / work title <b>*</b></label><input id="bw-title" maxlength="140" placeholder="e.g. Prepare October Academic Report" value="' + esc(t ? t.topic : '') + '"></div>' +
+          '<div class="bw-sec">1 · Who</div>' +
           (t ? (isTeam(t) ? '<div class="bw-f"><span class="bw-l">Team ' + teamBadge() + '</span><div class="bw-file"><span>' + esc(teamNames(S.mem[String(t.id)]).join(', ')) + '</span><a href="#" data-team-in>Manage team</a></div></div>'
               : '<div class="bw-f"><span class="bw-l">Assigned to</span><div class="bw-file"><span>' + esc(t.assigned_to || '—') + ' · ' + esc(DIV[t.department] || '') + '</span><a href="#" data-re-in>Reassign</a></div></div>')
             : '<div class="bw-f"><span class="bw-l">Assignment type</span><div class="bw-types" role="radiogroup" id="bw-type">' +
@@ -1269,14 +1278,16 @@
                 '<input type="hidden" id="bw-lead" value=""></div>' +
               '<div class="bw-g2" id="bw-indf"><div class="bw-f"><label class="bw-l" for="bw-dep">Department</label><select id="bw-dep">' + (depOpts.length > 1 ? '<option value="">All departments</option>' : '') + depOpts.map(function (d) { return '<option value="' + d + '"' + (dep0 === d ? ' selected' : '') + '>' + esc(DIV[d]) + '</option>'; }).join('') + '</select></div>' +
               '<div class="bw-f"><label class="bw-l" for="bw-emp">Employee <b>*</b></label><select id="bw-emp">' + empOptions(dep0, '') + '</select></div></div>') +
+          '<div class="bw-sec">2 · What</div>' +
+          '<div class="bw-f"><label class="bw-l" for="bw-title">Task / work title <b>*</b></label><input id="bw-title" maxlength="140" placeholder="e.g. Prepare October Academic Report" value="' + esc(t ? t.topic : '') + '"></div>' +
           '<div class="bw-g2"><div class="bw-f"><label class="bw-l" for="bw-cat">Category <em>optional</em></label><input id="bw-cat" autocomplete="off" placeholder="e.g. Report, Poster Design" value="' + esc(t ? (t.type || '') : '') + '"><div class="bw-sugg" id="bw-catsug">' + Object.keys(cats).slice(0, 8).map(function (c) { return '<button type="button" data-cat="' + esc(c) + '">' + esc(c) + '</button>'; }).join('') + '</div></div>' +
             '<div class="bw-f"><span class="bw-l">Priority</span><div class="bw-seg" role="radiogroup">' + PRIO.map(function (p) { return '<button type="button" data-p="' + p[0] + '" class="' + (pr === p[0] ? 'on' : '') + '">' + p[1] + '</button>'; }).join('') + '</div></div></div>' +
-          '<div class="bw-sec">Details</div>' +
           '<div class="bw-f"><label class="bw-l" for="bw-desc">Description / instructions</label><textarea id="bw-desc" placeholder="What should be done, what “done” looks like, anything they need to know">' + esc(t ? (t.description || '') : '') + '</textarea></div>' +
           '</div><div class="bw-col-b">' +
-          '<div class="bw-sec">Schedule</div>' +
+          '<div class="bw-sec">3 · When</div>' +
           '<div class="bw-g2"><div class="bw-f"><label class="bw-l" for="bw-ad">Assigned date</label><input id="bw-ad" type="date" value="' + esc(t ? String(t.assigned_date || '').slice(0, 10) : today()) + '"></div>' +
             '<div class="bw-f"><label class="bw-l" for="bw-due">Due date <b>*</b></label><input id="bw-due" type="date" min="' + (t ? '' : today()) + '" value="' + esc(t ? String(t.date || '').slice(0, 10) : '') + '"></div></div>' +
+          '<div class="bw-sugg" id="bw-duesug" aria-label="Quick due dates">' + [['Today', 0], ['Tomorrow', 1], ['In 3 days', 3], ['In a week', 7]].map(function (q) { return '<button type="button" data-due="' + q[1] + '">' + q[0] + '</button>'; }).join('') + '</div>' +
           '<div class="bw-sec">Files &amp; link</div>' +
           '<div class="bw-f"><span class="bw-l">Reference files <em>optional</em></span><div class="bw-files" id="bw-flist">' + (t ? parseRefs(t.reference_file).map(function (r) { return '<div class="bw-file"><span class="bw-fic">' + IC_FILE + '</span><span>' + esc(r.name) + '</span><a href="' + esc(r.url) + '" target="_blank" rel="noopener">Open</a></div>'; }).join('') : '') + '</div>' +
             '<label class="bw-drop"><input type="file" multiple hidden id="bw-file">' + IC_UP + ' Add files</label></div>' +
@@ -1287,7 +1298,15 @@
         var pri = pr;
         ov.querySelectorAll('[data-p]').forEach(function (b) { b.onclick = function () { pri = b.dataset.p; ov.querySelectorAll('[data-p]').forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
         var dep = ov.querySelector('#bw-dep'), emp = ov.querySelector('#bw-emp');
-        if (dep) dep.onchange = function () { emp.innerHTML = empOptions(dep.value, emp.value); };
+        function paintCats(d) { var box = ov.querySelector('#bw-catsug'); if (!box) return;
+          box.innerHTML = catsFor(d).map(function (c) { return '<button type="button" data-cat="' + esc(c) + '">' + esc(c) + '</button>'; }).join('');
+          box.querySelectorAll('[data-cat]').forEach(function (b) { b.onclick = function () { ov.querySelector('#bw-cat').value = b.dataset.cat; box.querySelectorAll('[data-cat]').forEach(function (x) { x.classList.toggle('on', x === b); }); }; }); }
+        if (dep) dep.onchange = function () { emp.innerHTML = empOptions(dep.value, emp.value); paintCats(dep.value); };
+        if (emp) emp.addEventListener('change', function () { var x = empById(emp.value); if (x && (!dep || !dep.value)) paintCats(x.division || ''); });
+        ov.querySelectorAll('[data-due]').forEach(function (b) { b.onclick = function () {
+          var d = new Date(); d.setDate(d.getDate() + (+b.dataset.due));
+          var du = ov.querySelector('#bw-due'); du.value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); du.dispatchEvent(new Event('input', { bubbles: true })); du.dispatchEvent(new Event('change', { bubbles: true }));
+          ov.querySelectorAll('[data-due]').forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
         var reIn = ov.querySelector('[data-re-in]'); if (reIn) reIn.onclick = function (e) { e.preventDefault(); close(); reassign([t.id]); };
         ov.querySelectorAll('[data-cat]').forEach(function (b) { b.onclick = function () { var ci = ov.querySelector('#bw-cat'); ci.value = b.dataset.cat; ov.querySelectorAll('[data-cat]').forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
         var tmIn = ov.querySelector('[data-team-in]'); if (tmIn) tmIn.onclick = function (e) { e.preventDefault(); close(); view(t.id); };
