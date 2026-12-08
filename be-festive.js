@@ -30,6 +30,13 @@
   var SB = 'https://fevqnpllmarhoqdzpatq.supabase.co';
   var ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZldnFucGxsbWFyaG9xZHpwYXRxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE1OTI1MjgsImV4cCI6MjA5NzE2ODUyOH0.23qi1hDcOA19W2psdIiP2ucypkymG7BZzcTrt2Q2ZSA';
   var root = document.documentElement, active = null, pendReload = false;
+  // snow-cap artwork lives next to this script (assets/festive/*.webp) — resolve from our own URL
+  var SNOW = (function () {
+    try { return new URL('assets/festive/', (document.currentScript && document.currentScript.src) || location.href).href; }
+    catch (e) { return 'assets/festive/'; }
+  })();
+  function snow(n) { return 'url("' + SNOW + 'snow-cap-' + n + '.webp")'; }
+  function art(n) { return 'url("' + SNOW + n + '.webp")'; }
   // Admin preview (this tab only): ?festive=christmas | newyear | off
   var PREVIEW = null;
   try {
@@ -83,6 +90,11 @@
   function apply(mode) {
     var XMAS = mode === 'christmas';
     root.setAttribute('data-festive', mode);
+    // one fixed theme while festive (the user's own choice stays saved and returns afterwards)
+    var LOCK = XMAS ? 'light' : 'dark';
+    root.setAttribute('data-theme', LOCK);
+    new MutationObserver(function () { if (root.getAttribute('data-theme') !== LOCK) root.setAttribute('data-theme', LOCK); })
+      .observe(root, { attributes: true, attributeFilter: ['data-theme'] });
     window.BEFestive.mode = mode; active = mode;
 
     function rgbOf(h) { h = h.replace('#', ''); return parseInt(h.slice(0, 2), 16) + ',' + parseInt(h.slice(2, 4), 16) + ',' + parseInt(h.slice(4, 6), 16); }
@@ -131,19 +143,40 @@
       'html[data-festive] :is(h1,h2,.dm-head-t h3,.bw-mh h3,.amh h3,.mwr-rh h2){font-family:' + C.disp + '!important;letter-spacing:.01em}',
       'html[data-festive] h1{font-weight:800!important}',
       'html[data-festive] .bef-greet{font-family:' + C.script + '!important;font-size:1.3em!important;color:' + (XMAS ? '#ff5566' : C.gold) + '!important;letter-spacing:.02em;text-transform:none!important}',
-      // sidebar: velvet + gold-edged active item
-      'html[data-festive]:not([data-theme="light"]) :is(#be-sidebar,aside#mobile-sidebar){background:linear-gradient(180deg,' + (XMAS ? '#3a0710,#24050a 40%,#170306' : '#121838,#0b0f24 45%,#070a18') + ')!important;border-right:1px solid ' + hexA(C.gold, .18) + '!important}',
-      'html[data-festive][data-theme="light"] :is(#be-sidebar,aside#mobile-sidebar){background:linear-gradient(180deg,' + (XMAS ? C.red + ',' + C.red2 : '#1c2342,#0e1226') + ')!important}',
-      'html[data-festive][data-theme="light"] :is(#be-sidebar,aside#mobile-sidebar) :is(span,b,small,p,div,a,button,h1,h2,h3,h4,label,i,svg,.sidebar-link,.sidebar-link *){color:#fff!important}',
-    'html[data-festive][data-theme="light"] :is(#be-sidebar,aside#mobile-sidebar) :is(.text-\\[\\#5b638a\\],[class*="uppercase"]){color:rgba(255,255,255,.78)!important}',
-      'html[data-festive] .sidebar-link.active{background:' + (XMAS ? 'linear-gradient(90deg,' + C.red + ',' + C.red2 + ')' : 'linear-gradient(90deg,' + hexA(C.gold, .28) + ',' + hexA(C.gold, .08) + ')') + '!important;color:#fff!important;box-shadow:inset 3px 0 0 ' + C.gold + ',0 6px 18px ' + C.glow + '!important;border-radius:10px!important}',
+      // sidebar — Christmas: clean white, red only on the active item (like the snow-capped buttons).
+      // New Year: midnight velvet + gold-edged active item.
+      XMAS
+        ? 'html[data-festive] :is(#be-sidebar,aside#mobile-sidebar){background:#fff!important;border-right:1px solid rgba(224,21,42,.10)!important;box-shadow:4px 0 24px rgba(120,10,20,.05)}' +
+          'html[data-festive] :is(#be-sidebar,aside#mobile-sidebar) .sidebar-link:not(.active):hover{background:rgba(224,21,42,.06)!important;color:' + C.red + '!important}' +
+          'html[data-festive] .sidebar-link.active{position:relative;overflow:visible!important;background:linear-gradient(180deg,#ff2d40,' + C.red + ' 45%,' + C.red2 + ')!important;color:#fff!important;box-shadow:0 6px 16px ' + C.glow + ',inset 0 -2px 0 rgba(255,255,255,.9)!important;border-radius:10px!important}' +
+          'html[data-festive] .sidebar-link.active *{color:#fff!important}' +
+          'html[data-festive] .sidebar-link.active::after{content:"";position:absolute;left:-3px;right:-3px;top:-8px;height:17px;pointer-events:none;z-index:2;background:' + snow('c') + ' no-repeat center top/100% 100%;filter:drop-shadow(0 1px 1px rgba(0,0,0,.18))}' +
+          // snowy fir at the foot of the sidebar (sits behind the links, only shows in the free space)
+          'html[data-festive] aside#be-sidebar#be-sidebar{background:' + art('tree') + ' no-repeat center bottom 6px/auto 132px,#fff!important}'
+        : 'html[data-festive] :is(#be-sidebar,aside#mobile-sidebar){background:linear-gradient(180deg,#121838,#0b0f24 45%,#070a18)!important;border-right:1px solid ' + hexA(C.gold, .18) + '!important}' +
+          'html[data-festive] .sidebar-link.active{background:linear-gradient(90deg,' + hexA(C.gold, .28) + ',' + hexA(C.gold, .08) + ')!important;color:#fff!important;box-shadow:inset 3px 0 0 ' + C.gold + ',0 6px 18px ' + C.glow + '!important;border-radius:10px!important}',
+      // one look while festive: Christmas is light, New Year is dark — the light/dark switch is hidden
+      'html[data-festive] :is(.be-tt,[data-be-theme-toggle]),html[data-festive] .bbs-seg:has([data-theme-set]),html[data-festive] .bbs-lbl:has(+ .bbs-seg [data-theme-set]){display:none!important}',
+      // hanging ornaments (Christmas): fixed behind content, strings disappear under the header
+      '.bef-orn{position:fixed;top:0;z-index:-1;pointer-events:none;transform-origin:50% 0;animation:bef-sway 7s ease-in-out infinite alternate}',
+      '@keyframes bef-sway{from{transform:rotate(-2.2deg)}to{transform:rotate(2.2deg)}}',
+      '@media (max-width:1023px){.bef-orn{display:none}}',
+      '@media (prefers-reduced-motion:reduce){.bef-orn{animation:none}}',
       // buttons: Santa coat (red, white fur hem) / gold foil
       'html[data-festive] :is(.brand-gradient,.dm-primary,.bw-btn.pri,.mwr-go,.am-btn:not(.am-btn-ghost):not(.am-btn-danger):not(.am-btn-meet),.bcp-btn){background:' + (XMAS ? 'linear-gradient(180deg,#ff2d40,' + C.red + ' 45%,' + C.red2 + ')' : 'linear-gradient(135deg,#fff1c4,' + C.gold + ' 35%,' + C.red + ' 70%,#a77a1c)') + '!important;color:' + (XMAS ? '#fff' : '#2a1d00') + '!important;border:0!important;box-shadow:0 8px 22px ' + C.glow + ',inset 0 1px 0 rgba(255,255,255,.35)' + (XMAS ? ',inset 0 -3px 0 rgba(255,255,255,.92)' : '') + '!important}',
+      XMAS ? 'html[data-festive] :is(.brand-gradient,.dm-primary,.bw-btn.pri,.mwr-go,.am-btn:not(.am-btn-ghost):not(.am-btn-danger):not(.am-btn-meet),.bcp-btn){position:relative;overflow:visible!important}' +
+             'html[data-festive] :is(.brand-gradient,.dm-primary,.bw-btn.pri,.mwr-go,.am-btn:not(.am-btn-ghost):not(.am-btn-danger):not(.am-btn-meet),.bcp-btn)::before{content:"";position:absolute;left:-4px;right:-4px;top:-9px;height:clamp(16px,45%,22px);pointer-events:none;z-index:2;background:' + snow('c') + ' no-repeat center top/100% 100%;filter:drop-shadow(0 1px 1px rgba(0,0,0,.25))}' +
+             // small round / icon buttons in the header get a little snow lump
+             'html[data-festive] .bes-header .bes-icon{position:relative;overflow:visible!important}' +
+             'html[data-festive] .bes-header .bes-icon::before{content:"";position:absolute;left:50%;top:-8px;width:26px;height:20px;transform:translateX(-50%);pointer-events:none;z-index:2;background:' + snow('sm') + ' no-repeat center top/contain;filter:drop-shadow(0 1px 1px rgba(0,0,0,.25))}'
+           : '',
       // cards: snow ridge (Christmas) / gilt hairline (New Year)
       'html[data-festive] :is(' + CARDS + ',.ov-tile,.card){border-color:' + hexA(XMAS ? '#ffffff' : C.gold, .14) + '!important}',
       'html[data-festive] :is(' + CARDS + '){position:relative}',
       XMAS
-        ? 'html[data-festive] :is(' + CARDS + ')::after{content:"";position:absolute;left:14px;right:14px;top:-5px;height:9px;pointer-events:none;z-index:2;background:radial-gradient(6px 5px at 6px 100%,#fff 55%,rgba(255,255,255,0) 60%) repeat-x 0 100%/12px 9px,radial-gradient(10px 6px at 50% 100%,#fff 55%,rgba(255,255,255,0) 60%) repeat-x 3px 100%/22px 9px;filter:drop-shadow(0 1px 1px rgba(0,0,0,.25));opacity:.92}'
+        ? 'html[data-festive] :is(' + CARDS + ')::after{content:"";position:absolute;left:6px;right:6px;top:-15px;height:32px;pointer-events:none;z-index:2;background:' + snow('a') + ' no-repeat center top/100% 100%;filter:drop-shadow(0 2px 2px rgba(0,0,0,.22))}' +
+          'html[data-festive] :is(' + CARDS + '):nth-child(3n+2)::after{background-image:' + snow('b') + ';height:24px;top:-11px}' +
+          'html[data-festive] :is(' + CARDS + '):nth-child(3n)::after{background-image:' + snow('c') + ';height:22px;top:-10px;right:18%}'
         : 'html[data-festive] :is(' + CARDS + ')::after{content:"";position:absolute;left:12%;right:12%;top:0;height:1px;pointer-events:none;z-index:2;background:linear-gradient(90deg,transparent,' + C.gold + ',transparent)}',
       // HEADER BAR: red & white (Christmas) / midnight & gold (New Year) in BOTH light and dark mode.
     // Painted on a ::before behind the header — the header box itself never changes size. The
@@ -152,7 +185,7 @@
     'html[data-festive] .bes-header::before{content:"";position:absolute;left:-12px;right:-12px;top:-10px;bottom:2px;z-index:-1;border-radius:16px;pointer-events:none;background:' +
       (XMAS ? 'radial-gradient(120% 140% at 15% -40%,rgba(255,255,255,.18),transparent 55%),linear-gradient(135deg,#e0152a,#b30d1e 55%,#8f0a18)' : 'radial-gradient(120% 140% at 50% -60%,rgba(245,210,122,.22),transparent 55%),linear-gradient(135deg,#1c2342,#0e1226 60%,#090c1a)') +
       ';box-shadow:0 10px 30px ' + C.glow + ',inset 0 1px 0 rgba(255,255,255,.18)}',
-    XMAS ? 'html[data-festive] .bes-header::after{content:"";position:absolute;left:-12px;right:-12px;bottom:-4px;height:10px;z-index:-1;pointer-events:none;background:radial-gradient(7px 6px at 7px 0,#fff 62%,transparent 66%) repeat-x 0 0/14px 10px;filter:drop-shadow(0 2px 2px rgba(0,0,0,.25))}'
+    XMAS ? 'html[data-festive] .bes-header::after{content:"";position:absolute;left:-14px;right:-14px;top:-16px;height:32px;z-index:3;pointer-events:none;background:' + snow('a') + ' no-repeat left top/52% 100%,' + snow('b') + ' no-repeat right top/50% 100%;filter:drop-shadow(0 2px 2px rgba(0,0,0,.28))}'
          : 'html[data-festive] .bes-header::after{content:"";position:absolute;left:6%;right:6%;bottom:2px;height:1px;z-index:-1;pointer-events:none;background:linear-gradient(90deg,transparent,' + C.gold + ',transparent)}',
     'html[data-festive] .bes-header :is(.bst-bg,.bst-caps,.bst-chip){display:none!important}',
     'html[data-festive] .bes-header :is(.bes-search,.bes-date,.bes-icon,.bes-clockpill,.bes-account){background:rgba(255,255,255,.12)!important;border:1px solid rgba(255,255,255,' + (XMAS ? '.3' : '.18') + ')!important;color:#fff!important;backdrop-filter:blur(6px)}',
@@ -161,7 +194,7 @@
     'html[data-festive] .bes-header .bes-badge{background:' + (XMAS ? '#fff' : C.gold) + '!important;color:' + (XMAS ? C.red : '#1a1200') + '!important}',
     // LOGO: the Broken English wordmark turns white wherever it sits on red / dark festive
     // surfaces (sidebar, header, mobile bar, login in dark mode) — it disappeared on red.
-    'html[data-festive] :is(#be-sidebar,aside#mobile-sidebar,#mobile-topbar,.bes-header) img[src*="Logo"],html[data-festive]:not([data-theme="light"]) img[src*="Final Logo"]{filter:brightness(0) invert(1)!important;opacity:1!important}',
+    'html[data-festive] :is(' + (XMAS ? '' : '#be-sidebar,aside#mobile-sidebar,') + '#mobile-topbar,.bes-header) img[src*="Logo"],html[data-festive]:not([data-theme="light"]) img[src*="Final Logo"]{filter:brightness(0) invert(1)!important;opacity:1!important}',
     // candy-cane / gold progress bars + scrollbars
       'html[data-festive] :is(.dm-prog-bar span,.bw-prog i,.ovd-pa i b){background:' + (XMAS ? 'repeating-linear-gradient(-45deg,' + C.red + ' 0 8px,#fff 8px 16px)' : 'linear-gradient(90deg,' + C.red + ',' + C.gold + ')') + '!important}',
       'html[data-festive] ::-webkit-scrollbar-thumb{background:' + (XMAS ? 'repeating-linear-gradient(-45deg,' + C.red + ' 0 6px,#fff 6px 12px)' : C.red) + '!important;border-radius:8px}',
@@ -221,7 +254,7 @@
         if (pend) { pend = false; setTimeout(fixSheets, 50); }
       }).observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'fill', 'stroke', 'stop-color'] });
       setTimeout(fixSheets, 1200); setTimeout(fixSheets, 4000);
-      greeting(); if (PREVIEW) ribbon();
+      greeting(); if (PREVIEW) ribbon(); if (XMAS) ornaments();
       if (!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) ambience();
     }
 
@@ -238,6 +271,14 @@
       }
       fix(); setTimeout(fix, 1500); setTimeout(fix, 4000);
       try { new MutationObserver(function () { clearTimeout(fix._t); fix._t = setTimeout(fix, 300); }).observe(document.body, { childList: true, subtree: true }); } catch (_) {}
+    }
+
+    function ornaments() {
+      [['hang-flake', 'right:3.2%', 40, 128, '0s'], ['hang-tree', 'right:7.6%', 38, 88, '-2.4s'], ['hang-flake2', 'right:11.4%', 34, 142, '-4.1s']].forEach(function (o) {
+        var im = document.createElement('img'); im.className = 'bef-orn'; im.alt = ''; im.setAttribute('aria-hidden', 'true'); im.decoding = 'async';
+        im.src = SNOW + o[0] + '.webp'; im.style.cssText = o[1] + ';width:' + o[2] + 'px;height:' + o[3] + 'px;object-fit:contain;object-position:top;animation-delay:' + o[4];
+        document.body.appendChild(im);
+      });
     }
 
     function ribbon() {
@@ -263,14 +304,32 @@
       var area = Math.min(1.4, (innerWidth * innerHeight) / (1440 * 900)), n = function (k) { return Math.max(4, Math.round(k * area)); };
       var parts = [], bursts = [], draw;
       if (XMAS) {
-        var flake = sprite(6, '255,255,255', .95);
-        for (var i = 0; i < n(130); i++) { var z = Math.random(); parts.push({ z: z, x: rnd(0, innerWidth), y: rnd(-innerHeight, innerHeight), r: 1 + z * z * 4.4, v: .2 + z * .75, s: rnd(0, 6.28), sw: rnd(.2, .6), a: .3 + z * .6 }); }
-        draw = function () {
-          ctx.clearRect(0, 0, W, H);
-          for (var i = 0; i < parts.length; i++) { var p = parts[i]; p.y += p.v; p.s += .012 + p.z * .01; p.x += Math.sin(p.s) * p.sw * (.4 + p.z);
-            if (p.y > H + 10) { p.y = -10; p.x = rnd(0, W); } if (p.x < -10) p.x = W + 10; if (p.x > W + 10) p.x = -10;
-            ctx.globalAlpha = p.a; var d = p.r * 2; ctx.drawImage(flake, p.x - d, p.y - d, d * 2, d * 2); }
-          var sg = ctx.createLinearGradient(0, H - 34, 0, H); sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(1, 'rgba(255,255,255,.10)'); ctx.globalAlpha = 1; ctx.fillStyle = sg; ctx.fillRect(0, H - 34, W, 34);
+        // Light page → snow needs a soft blue-grey rim to read (pure white vanishes on #fbf2ef).
+        var soft = (function () { var c = document.createElement('canvas'), s = 32; c.width = c.height = s; var g = c.getContext('2d'), gr = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+          gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.38, 'rgba(250,252,255,.95)'); gr.addColorStop(.6, 'rgba(150,178,216,.75)'); gr.addColorStop(1, 'rgba(150,178,216,0)'); g.fillStyle = gr; g.fillRect(0, 0, s, s); return c; })();
+        var crystal = (function () { var c = document.createElement('canvas'), s = 64; c.width = c.height = s; var g = c.getContext('2d'); g.translate(32, 32); g.lineCap = 'round';
+          function arms(col, w) { g.strokeStyle = col; g.lineWidth = w; for (var a = 0; a < 6; a++) { g.save(); g.rotate(a * Math.PI / 3); g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -26);
+            g.moveTo(0, -11); g.lineTo(-7, -18); g.moveTo(0, -11); g.lineTo(7, -18); g.moveTo(0, -19); g.lineTo(-5, -24); g.moveTo(0, -19); g.lineTo(5, -24); g.stroke(); g.restore(); } }
+          arms('rgba(150,176,214,.85)', 4.2); arms('rgba(255,255,255,1)', 2); return c; })();
+        for (var i = 0; i < n(95); i++) { var z = Math.random(), big = z > .86;
+          parts.push({ z: z, x: rnd(0, innerWidth), y: rnd(-innerHeight, innerHeight), r: big ? 7 + z * 7 : 1.6 + z * z * 3.8, v: .10 + z * .30, s: rnd(0, 6.28), sw: rnd(.15, .45),
+            a: big ? .9 : .5 + z * .45, big: big, rot: rnd(0, 6.28), vr: rnd(-.004, .004) }); }
+        // Santa's sleigh: a faint red silhouette crossing the sky now and then (every ~75 s)
+        var sleigh = null, sl = null, slNext = 6000;
+        (function () { var im = new Image(); im.onload = function () { var c = document.createElement('canvas'); c.width = im.width; c.height = im.height; var g = c.getContext('2d'); g.drawImage(im, 0, 0);
+          g.globalCompositeOperation = 'source-in'; g.fillStyle = '#c8102e'; g.fillRect(0, 0, c.width, c.height); sleigh = c; }; im.src = SNOW + 'sleigh.webp'; })();
+        draw = function (t, dt) {
+          var k = dt / 16.7; ctx.clearRect(0, 0, W, H);
+          if (sleigh) { slNext -= dt; if (!sl && slNext <= 0) sl = { x: -260, y: rnd(H * .16, H * .34), ph: 0 };
+            if (sl) { sl.x += .9 * k; sl.ph += .02 * k; var sw = Math.min(240, W * .2), sh = sw * sleigh.height / sleigh.width;
+              ctx.globalAlpha = .22; ctx.drawImage(sleigh, sl.x, sl.y + Math.sin(sl.ph) * 6 - sl.x * .03, sw, sh);
+              if (sl.x > W + 20) { sl = null; slNext = rnd(60000, 90000); } } }
+          for (var i = 0; i < parts.length; i++) { var p = parts[i]; p.y += p.v * k; p.s += (.006 + p.z * .006) * k; p.x += Math.sin(p.s) * p.sw * (.35 + p.z) * k; p.rot += p.vr * k;
+            if (p.y > H + 16) { p.y = -16; p.x = rnd(0, W); } if (p.x < -16) p.x = W + 16; if (p.x > W + 16) p.x = -16;
+            ctx.globalAlpha = p.a;
+            if (p.big) { ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.drawImage(crystal, -p.r, -p.r, p.r * 2, p.r * 2); ctx.restore(); }
+            else { var d = p.r * 2; ctx.drawImage(soft, p.x - d, p.y - d, d * 2, d * 2); } }
+          ctx.globalAlpha = 1;
         };
       } else {
         var gold = sprite(10, '245,210,122', .55), champ = sprite(10, '255,241,196', .45), spark = sprite(3, '255,236,180', 1);
