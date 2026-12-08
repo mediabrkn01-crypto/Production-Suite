@@ -236,12 +236,45 @@
     if (!(await hasTeams(db))) TEAM_COLS.forEach(function (k) { delete p[k]; });
     return id == null ? db.from('assignments').insert([p]) : db.from('assignments').update(p).eq('id', id);
   }
+  // Phones (Android Chrome especially) hand the page a *temporary* link to a picked file — e.g. a
+  // WhatsApp voice note or a Drive/Photos item. By the time the user fills the form and taps
+  // Assign, that link has often expired: the upload preflight goes out but the body can't be read,
+  // so nothing uploads and nothing is assigned. Fix: copy the bytes into memory the moment a file
+  // is picked, and give it a proper extension when the phone leaves it off.
+  var MIME_EXT = { 'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/aac': 'aac', 'audio/amr': 'amr', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/webm': 'webm',
+    'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/gif': 'gif', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/3gpp': '3gp', 'video/webm': 'webm',
+    'application/pdf': 'pdf', 'text/plain': 'txt', 'application/zip': 'zip' };
+  function withExt(f) {
+    var n = f.name || 'file', base = String(f.type || '').split(';')[0].trim().toLowerCase();
+    if (/\.[a-z0-9]{2,5}$/i.test(n) || !MIME_EXT[base]) return n;
+    return n + '.' + MIME_EXT[base];
+  }
+  // input → in-memory File copies (skips files over maxMB; tells the user about unreadable ones)
+  async function grabFiles(input, maxMB, bigMsg) {
+    var list = Array.prototype.slice.call((input && input.files) || []), out = [];
+    for (var f of list) {
+      if (f.size > maxMB * 1024 * 1024) { toast('warning', f.name + (bigMsg || ' is over ' + maxMB + ' MB — skipped.')); continue; }
+      try { var buf = await f.arrayBuffer(); out.push(new File([buf], withExt(f), { type: f.type || 'application/octet-stream', lastModified: f.lastModified })); }
+      catch (e) { toast('error', 'Could not read “' + f.name + '” from this device. Save it to the phone first (Download), then add it again.'); }
+    }
+    if (input) input.value = '';
+    return out;
+  }
   async function uploadFiles(db, files, onPct) {
     var out = [], i = 0;
     for (var f of files) {
       var path = 'work/' + Date.now() + '_' + Math.random().toString(36).slice(2, 7) + '_' + f.name.replace(/[^\w.\-]+/g, '_');
-      var r = await db.storage.from('task-references').upload(path, f, { upsert: false, contentType: f.type || undefined });
-      if (r.error) throw r.error;
+      var r;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try { r = await db.storage.from('task-references').upload(path, f, { upsert: false, contentType: f.type || undefined }); }
+        catch (e) { r = { error: e }; }
+        if (!r.error || !/fetch|network|load failed/i.test(String(r.error.message || r.error))) break;
+        await new Promise(function (res) { setTimeout(res, 1200); });
+      }
+      if (r.error) {
+        var m = String(r.error.message || r.error);
+        throw new Error(/fetch|network|load failed/i.test(m) ? 'Could not upload “' + f.name + '” — check the internet connection and try again.' : m);
+      }
       var u = db.storage.from('task-references').getPublicUrl(path);
       out.push({ name: f.name, url: u.data.publicUrl });
       i++; if (onPct) onPct(Math.round(i / files.length * 100));
@@ -398,8 +431,7 @@
     };
     var fin = ov.querySelector('#bw-actf');
     if (fin) fin.onchange = async function () {
-      var f = fin.files && fin.files[0]; fin.value = ''; if (!f) return;
-      if (f.size > 50 * 1024 * 1024) { toast('warning', 'Over 50 MB — share it as a Drive link in a post instead.'); return; }
+      var f = (await grabFiles(fin, 50, ' is over 50 MB — share it as a Drive link in a post instead.'))[0]; if (!f) return;
       toast('info', 'Uploading ' + f.name + '…');
       try {
         var up = await uploadFiles(db, [f]);
@@ -906,7 +938,7 @@
           if (nt) nt.placeholder = on ? 'Completion note (optional) — e.g. Sent to Afzal via WhatsApp' : 'Short note for your manager (optional)';
           if (go) go.textContent = on ? 'Mark completed' : 'Submit as completed';
         };
-        if (sf) sf.onchange = function () { Array.prototype.forEach.call(sf.files, function (f) { if (f.size > 50 * 1024 * 1024) toast('warning', f.name + ' is over 50 MB — share it as a Drive link instead.'); else subFiles.push(f); }); sf.value = ''; paintSub(); };
+        if (sf) sf.onchange = async function () { (await grabFiles(sf, 50, ' is over 50 MB — share it as a Drive link instead.')).forEach(function (f) { subFiles.push(f); }); paintSub(); };
         ov.querySelectorAll('[data-a]').forEach(function (b) {
           b.onclick = async function () {
             var a = b.dataset.a;
@@ -1338,7 +1370,7 @@
           d.querySelector('[data-rm-row]').onclick = function () { delete rowFiles[k]; d.remove(); pcount(); };
           d.querySelector('[data-more]').onclick = function () { var m = d.querySelector('.bw-dr-more'); m.hidden = !m.hidden; this.classList.toggle('on', !m.hidden); };
           d.querySelector('[data-pick-emp]').onclick = function () { empPop(this, function (x) { d.dataset.emp = x.id; var b = d.querySelector('[data-pick-emp]'); b.classList.remove('empty'); b.innerHTML = ava(x.id, x.full_name, x.division) + '<span class="bw-ep-t"><b>' + esc(x.full_name) + '</b><small>' + esc([x.designation, DIV[x.division] || x.division].filter(Boolean).join(' · ')) + '</small></span>▾'; }); };
-          var rf = d.querySelector('[data-rfile]'); rf.onchange = function () { Array.prototype.forEach.call(rf.files, function (f) { if (f.size > 50 * 1024 * 1024) toast('warning', f.name + ' is over 50 MB — skipped.'); else rowFiles[k].push(f); }); rf.value = ''; paintRow(d, k); };
+          var rf = d.querySelector('[data-rfile]'); rf.onchange = async function () { var sb = ov.querySelector('[data-save]'), lbl = sb && sb.textContent; if (sb) { sb.disabled = true; sb.textContent = 'Reading file…'; } var got = []; try { got = await grabFiles(rf, 50); } finally { if (sb) { sb.disabled = false; sb.textContent = lbl; } } (got).forEach(function (f) { if (rowFiles[k]) rowFiles[k].push(f); }); if (rowFiles[k]) paintRow(d, k); };
           return d;
         }
         function paintRow(d, k) { var box = d.querySelector('[data-rfl]'); box.innerHTML = rowFiles[k].map(function (f, i) { return '<div class="bw-file new">📎<span>' + esc(f.name) + '</span><a href="#" data-rrm="' + i + '">Remove</a></div>'; }).join('');
@@ -1397,7 +1429,11 @@
           box.insertAdjacentHTML('beforeend', files.map(function (f, i) { return '<div class="bw-file new">📎<span>' + esc(f.name) + '</span><a href="#" data-rm="' + i + '">Remove</a></div>'; }).join(''));
           box.querySelectorAll('[data-rm]').forEach(function (a) { a.onclick = function (e) { e.preventDefault(); files.splice(+a.dataset.rm, 1); paintFiles(); }; });
         }
-        fi.onchange = function () { Array.prototype.forEach.call(fi.files, function (f) { if (f.size > 50 * 1024 * 1024) toast('warning', f.name + ' is over 50 MB — skipped.'); else files.push(f); }); fi.value = ''; paintFiles(); };
+        fi.onchange = async function () {
+          // keep Assign disabled while the phone hands over the bytes, so a quick tap can't send the task without its files
+          var sb = ov.querySelector('[data-save]'), lbl = sb.textContent; sb.disabled = true; sb.textContent = 'Reading file…';
+          try { (await grabFiles(fi, 50)).forEach(function (f) { files.push(f); }); } finally { sb.disabled = false; sb.textContent = lbl; }
+          paintFiles(); };
         ov.querySelector('[data-save]').onclick = async function () {
           var btn = this, title = ov.querySelector('#bw-title').value.trim(), due = ov.querySelector('#bw-due').value, ad = ov.querySelector('#bw-ad').value || today();
           var link = ov.querySelector('#bw-link').value.trim(), cat = ov.querySelector('#bw-cat').value.trim(), desc = ov.querySelector('#bw-desc').value.trim();
