@@ -155,6 +155,15 @@
           'html[data-festive] aside#be-sidebar#be-sidebar{background:' + art('tree') + ' no-repeat center bottom 6px/auto 132px,#fff!important}'
         : 'html[data-festive] :is(#be-sidebar,aside#mobile-sidebar){background:linear-gradient(180deg,#121838,#0b0f24 45%,#070a18)!important;border-right:1px solid ' + hexA(C.gold, .18) + '!important}' +
           'html[data-festive] .sidebar-link.active{background:linear-gradient(90deg,' + hexA(C.gold, .28) + ',' + hexA(C.gold, .08) + ')!important;color:#fff!important;box-shadow:inset 3px 0 0 ' + C.gold + ',0 6px 18px ' + C.glow + '!important;border-radius:10px!important}',
+      // Christmas (light): every card must read as its own box — nested panels (batch cards, coach
+      // cards, KPI tiles…) were white-on-white with a hairline. Outer sections get a faint warm
+      // wash, inner cards stay white with a red-tinted edge + soft lift.
+      XMAS ? 'html[data-festive][data-theme="light"]{--lg-border:rgba(150,20,35,.11);--lg-border-strong:rgba(150,20,35,.22);--lg-nested:#ffffff}' +
+             'html[data-festive][data-theme="light"] :is(.section,.acadx-section){background:linear-gradient(180deg,rgba(255,249,247,.92),rgba(255,244,241,.88))!important}' +
+             'html[data-festive][data-theme="light"] :is(.section,.acadx-section,.card,.hcard,.glass-card,.lg-panel) :is(.card,.hcard,.acadx-card,.glass-card,.stat-card,.stat-card-new,.tcard,.mcard,.avx-card,.avx-add,.avx-kpi,.bw-card,.pm-card,.am-card,.lb-card,.lr-card,.sd-card,.wa-card,.rpx-card,.dgx-card),' +
+             'html[data-festive][data-theme="light"] .lg-nested{background:#fff!important;border:1px solid rgba(150,20,35,.12)!important;box-shadow:0 1px 2px rgba(120,10,20,.05),0 6px 18px rgba(120,10,20,.07)!important}' +
+             'html[data-festive][data-theme="light"] :is(.section,.acadx-section) :is(.card,.avx-card,.tcard):hover{border-color:rgba(224,21,42,.28)!important;box-shadow:0 2px 4px rgba(120,10,20,.06),0 10px 26px rgba(120,10,20,.10)!important}'
+           : '',
       // one look while festive: Christmas is light, New Year is dark — the light/dark switch is hidden
       'html[data-festive] :is(.be-tt,[data-be-theme-toggle]),html[data-festive] .bbs-seg:has([data-theme-set]),html[data-festive] .bbs-lbl:has(+ .bbs-seg [data-theme-set]){display:none!important}',
       // hanging ornaments (Christmas): fixed behind content, strings disappear under the header
