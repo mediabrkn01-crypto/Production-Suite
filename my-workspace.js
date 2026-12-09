@@ -49,6 +49,8 @@
     clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
     calendar: '<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>',
     file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    eyeOff: '<path d="M9.9 4.2A10.6 10.6 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.7 8.4 2 12 2 12s3.5 8 10 8a10 10 0 0 0 5.4-1.6"/><path d="M14.1 14.1a3 3 0 1 1-4.2-4.2"/><line x1="2" x2="22" y1="2" y2="22"/>',
     wallet: '<rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/>',
     users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
     ext: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
@@ -496,8 +498,20 @@
     root.innerHTML = header('My Payslips', 'Payslips HR has released to you.')
       + '<div class="mw-card">' + (rows.length ? '<div class="mw-list">' + rows.map(function (p) {
         var paid = p.payment_status === 'paid';
-        return '<div class="mw-item"><span class="mw-ic mw-ic-ok">' + ic('wallet') + '</span><div class="mw-item-main"><div class="mw-row"><b>' + esc(mLabel(p.month)) + '</b>' + (isNew(p) ? pill('New', 'new') : '') + '</div><div class="mw-sub">' + (p.payment_date ? 'Paid on ' + esc(fDate(p.payment_date, true)) : paid ? 'Paid' : 'Payment pending') + '</div></div><div class="mw-item-end mw-row"><span class="mw-amount">' + money(p.net_salary) + '</span>' + pill(paid ? 'Paid' : (p.payment_status || 'Pending'), paid ? 'ok' : 'warn') + '<button class="mw-btn mw-btn-sm" data-dl="' + esc(p.id) + '">' + ic('dl', 14) + ' Download</button></div></div>';
+        return '<div class="mw-item"><span class="mw-ic mw-ic-ok">' + ic('wallet') + '</span><div class="mw-item-main"><div class="mw-row"><b>' + esc(mLabel(p.month)) + '</b>' + (isNew(p) ? pill('New', 'new') : '') + '</div><div class="mw-sub">' + (p.payment_date ? 'Paid on ' + esc(fDate(p.payment_date, true)) : paid ? 'Paid' : 'Payment pending') + '</div></div><div class="mw-item-end mw-row"><span class="mw-amount mw-masked" data-amt="' + esc(money(p.net_salary)) + '">₹ ••••••</span><button type="button" class="mw-eye" data-eye aria-pressed="false" aria-label="Show amount" title="Show amount">' + ic('eye', 15) + '</button>' + pill(paid ? 'Paid' : (p.payment_status || 'Pending'), paid ? 'ok' : 'warn') + '<button class="mw-btn mw-btn-sm" data-dl="' + esc(p.id) + '">' + ic('dl', 14) + ' Download</button></div></div>';
       }).join('') + '</div>' : empty('wallet', 'No payslips yet', 'Payslips appear here once HR releases them.')) + '</div>';
+    // Salary is confidential: amounts render masked (screens are visible to others in a shared
+    // room). The eye reveals one row; it re-masks on its own after 20 s or when the page re-renders.
+    root.querySelectorAll('[data-eye]').forEach(function (b) {
+      var amt = b.previousElementSibling, t = 0;
+      var set = function (show) {
+        clearTimeout(t); amt.textContent = show ? amt.getAttribute('data-amt') : '₹ ••••••';
+        amt.classList.toggle('mw-masked', !show); b.setAttribute('aria-pressed', String(show));
+        var l = show ? 'Hide amount' : 'Show amount'; b.setAttribute('aria-label', l); b.title = l; b.innerHTML = ic(show ? 'eyeOff' : 'eye', 15);
+        if (show) t = setTimeout(function () { set(false); }, 20000);
+      };
+      b.onclick = function () { set(b.getAttribute('aria-pressed') !== 'true'); };
+    });
     root.querySelectorAll('[data-dl]').forEach(function (b) { b.onclick = function () { var p = rows.find(function (x) { return String(x.id) === b.getAttribute('data-dl'); }); if (p) downloadPayslip(p, e, b); }; });
   }
   function loadJsPDF() {
@@ -636,7 +650,11 @@
     '.mw-edge-ok{box-shadow:inset 3px 0 0 #10b981;padding-left:12px}',
     '.mw-edge-warn{box-shadow:inset 3px 0 0 #f59e0b;padding-left:12px}',
     '.mw-edge-bad{box-shadow:inset 3px 0 0 #ef4444;padding-left:12px}',
-    '.mw-amount{font-size:14px;font-weight:800;color:var(--tx-0, #fff);font-variant-numeric:tabular-nums}',
+    '.mw-amount{font-size:14px;font-weight:800;color:var(--tx-0, #fff);font-variant-numeric:tabular-nums;min-width:76px;text-align:right}',
+    '.mw-amount.mw-masked{letter-spacing:1px;color:var(--tx-3, rgba(255,255,255,.55))}',
+    '.mw-eye{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:8px;border:1px solid var(--lg-border, rgba(255,255,255,.12));background:transparent;color:var(--tx-2, rgba(255,255,255,.7));cursor:pointer;margin-left:-2px;transition:color .15s,border-color .15s}',
+    '.mw-eye:hover,.mw-eye[aria-pressed="true"]{color:var(--be-accent, #ff6b06);border-color:var(--be-accent, #ff6b06)}',
+    '.mw-eye:focus-visible{outline:2px solid var(--be-accent, #ff6b06);outline-offset:2px}',
     '.mw-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}',
     '.mw-stat{background:rgba(var(--sf-2-rgb, 13,17,28), 0.72);border:1px solid rgba(var(--ink, 255,255,255), 0.08);border-top:2px solid var(--c);border-radius:14px;padding:12px 14px}',
     '.mw-stat-n{font-size:22px;font-weight:800;color:color-mix(in srgb, var(--c) var(--acc-k, 100%), var(--acc-mix, #000));font-variant-numeric:tabular-nums}',
